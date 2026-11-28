@@ -75,6 +75,10 @@ class ExecutorRun:
                  known_calibrations: set[str] | None = None, *,
                  start: tuple[float, float] = HOME):
         self.drone = drone
+        # Power-on interlock: the payload channel is forced off before the
+        # mission file is even read.  A rejected file must not leave a
+        # previously lit indicator on.
+        self.drone.rig.set_led(False)
         self.mission_path = Path(mission_path)
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -199,6 +203,7 @@ class ExecutorRun:
 
     def _fail(self, message: str) -> None:
         """Mission file rejected before or instead of flight (no take-off)."""
+        self.drone.rig.set_led(False)
         self.error = message
         self.failed = True
         self.done = True

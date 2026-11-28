@@ -11,6 +11,9 @@ from shared.world import (
 )
 
 DRONE_SCALE = 1.6
+# Payload indicator ("operation" LED).  The off colour is the power-on state.
+LED_ON_RGB = (80, 235, 110)
+LED_OFF_RGB = (120, 40, 40)
 ROLE_COLORS = {
     "free": (232, 128, 32),
     "recon": (245, 196, 48),
@@ -40,8 +43,9 @@ class DroneRig:
                     color=color.rgb32(225, 228, 235), double_sided=True,
                 ))
         self.led = Entity(parent=self.root, model="sphere", scale=0.045,
-                          position=(0, -0.035, 0), color=color.rgb32(120, 40, 40))
+                          position=(0, -0.035, 0), color=color.rgb32(*LED_OFF_RGB))
         self.role = "free"
+        self.led_on = False
         self.set_led(False)
 
     def set_role(self, role: str) -> None:
@@ -54,7 +58,8 @@ class DroneRig:
         self.root.rotation_y = yaw
 
     def set_led(self, on: bool) -> None:
-        self.led.color = color.rgb32(80, 235, 110) if on else color.rgb32(120, 40, 40)
+        self.led_on = bool(on)
+        self.led.color = color.rgb32(*(LED_ON_RGB if self.led_on else LED_OFF_RGB))
 
     def spin(self, dt: float) -> None:
         for r in self.rotors:

@@ -317,6 +317,7 @@ def run_selftest(app: Application) -> None:
             step()
 
     print("1) режимы и свободный полёт")
+    check("payload off at power-on", not app.scene.rig.led_on)
     app.set_mode("free")
     app.set_speed(5.0)
     app.reset_drone("free")
