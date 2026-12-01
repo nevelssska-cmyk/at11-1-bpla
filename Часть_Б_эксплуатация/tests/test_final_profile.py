@@ -15,6 +15,8 @@ final report relies on:
 from __future__ import annotations
 
 import math
+import subprocess
+import sys
 from pathlib import Path
 
 from shared.frames import LocalFrame
@@ -184,3 +186,28 @@ def test_best_attempt_is_selected_without_summing_targets():
     assert best["attempt"] == "scored-1"
     assert best["confirmed_distinct"] == 6  # not 4 + 6 + 9
     assert _best_attempt([a for a in attempts if not a["safe"]]) is None
+
+
+def _cli(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "app.py", *args], cwd=ROOT,
+        capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=180)
+
+
+def test_only_rejects_a_scenario_from_the_other_profile():
+    for args, hint in (
+            (("--tests", "--only", "F4"), "--final"),
+            (("--final", "--only", "C6"), "--tests"),
+    ):
+        result = _cli(*args)
+        output = result.stdout + result.stderr
+        assert result.returncode == 2, output
+        assert hint in output, output
+
+
+def test_only_rejects_an_unknown_scenario_id():
+    result = _cli("--tests", "--only", "XX9")
+    output = result.stdout + result.stderr
+    assert result.returncode == 2, output
+    assert "XX9" in output and "valid:" in output, output

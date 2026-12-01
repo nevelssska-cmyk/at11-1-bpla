@@ -28,7 +28,7 @@ from sim.modes.free import FreeMode  # noqa: E402
 from sim.modes.manual import ManualMode  # noqa: E402
 from sim.modes.work import WorkMode  # noqa: E402
 from sim.scene import WorldScene  # noqa: E402
-from tests.bench import BenchOverlay, run_cli  # noqa: E402
+from tests.bench import BenchOverlay, FINAL_ORDER, ORDER, run_cli  # noqa: E402
 
 RUNS_DIR = ROOT / "runs"
 APP = None
@@ -588,14 +588,32 @@ def main() -> None:
     parser.add_argument("--speed", type=float, default=1.0)
     args = parser.parse_args()
 
+    profile = "F" if args.final else "C"
+    only_ids: list[str] | None = None
+    if args.only:
+        if not (args.tests or args.final):
+            parser.error("--only requires --tests or --final")
+        only_ids = [part.strip().upper() for part in args.only.split(",")
+                    if part.strip()]
+        valid = FINAL_ORDER if profile == "F" else ORDER
+        other = ORDER if profile == "F" else FINAL_ORDER
+        unknown = [cid for cid in only_ids if cid not in valid]
+        if unknown:
+            foreign = [cid for cid in unknown if cid in other]
+            if foreign:
+                if profile == "F":
+                    parser.error(f"{', '.join(foreign)} belong(s) to C1-C8; "
+                                 f"run with --tests")
+                parser.error(f"{', '.join(foreign)} belong(s) to F1-F6; "
+                             f"run with --final")
+            parser.error(f"unknown scenario(s) {', '.join(unknown)}; "
+                         f"valid: {', '.join(valid)}")
+
     APP = Application()
     APP.set_speed(args.speed)
 
     if args.tests or args.final:
-        only = None
-        if args.only:
-            only = [part.strip().upper() for part in args.only.split(",") if part.strip()]
-        profile = "F" if args.final else "C"
+        only = only_ids
         layout = None
         if args.layout:
             if not args.final:
