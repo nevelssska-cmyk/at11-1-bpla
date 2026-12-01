@@ -711,10 +711,10 @@ def case_c7(ctx: BenchContext):
             break
     import cv.calibration as calib_module
     import json
+    from cv.image_io import read_image
     if source is not None:
         meta = json.loads((source.parent / "calib.json").read_text(encoding="utf-8"))
-        import cv2
-        image = cv2.imread(str(source))
+        image = read_image(source)
         original = dict(calib_module.CHECK_MARKERS)
         try:
             shifted = dict(original)

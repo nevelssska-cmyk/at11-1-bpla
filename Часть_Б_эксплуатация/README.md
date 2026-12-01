@@ -59,7 +59,7 @@ F10) и DOCX-версии документов. Папка предназнач�
 .\.venv\Scripts\python.exe app.py --final --layout data\layouts\final_a.json
 ```
 
-Ожидается: `40 passed`, `3 passed`, строка `PASS payload off at power-on`,
+Ожидается: `41 passed`, `3 passed`, строка `PASS payload off at power-on`,
 итог `selftest: OK` и `6/6 PASS` финального профиля.
 
 В приложении: `F9` — оверлей испытаний, `F10` — переключение профилей

@@ -673,8 +673,15 @@ class WorkMode(Mode):
                       "см. отчёт справа"]
         else:
             status = ["готов к запуску", "1 — разведка", "2 — исполнитель"]
-        self.status.text = "\n".join(textwrap.wrap(line, 42) if len(line) > 42 else line
-                                     for line in status if line is not None)
+        lines: list[str] = []
+        for line in status:
+            if line is None:
+                continue
+            if len(line) > 42:
+                lines.extend(textwrap.wrap(line, 42) or [""])
+            else:
+                lines.append(line)
+        self.status.text = "\n".join(lines)
         text = "\n".join(self._lines())
         if text != self._report_cache:
             self.report_text.text = text

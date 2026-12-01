@@ -43,7 +43,8 @@ def _run(tmp_path, mission, *, faults=None, registry=None,
     run = ExecutorRun(
         drone, path, tmp_path / new_id("run"),
         frame=LocalFrame.from_spec("L_exec"), start=start,
-        registry_path=reg, faults=faults or {})
+        registry_path=reg, faults=faults or {},
+        known_calibrations={mission["calibration_version"]})
     for _ in range(steps):
         if run.done:
             break
@@ -211,3 +212,23 @@ def test_only_rejects_an_unknown_scenario_id():
     output = result.stdout + result.stderr
     assert result.returncode == 2, output
     assert "XX9" in output and "valid:" in output, output
+
+
+def test_images_load_from_non_ascii_folders(tmp_path):
+    # cv2.imread fails on Windows when the path has Cyrillic characters, so
+    # the pipeline goes through numpy.  This guards the delivery folder name.
+    import numpy as np
+
+    from cv.image_io import read_image, write_image
+
+    folder = tmp_path / "Финал_АТ11-2" / "кадры"
+    folder.mkdir(parents=True)
+    path = folder / "кадр.png"
+    image = np.zeros((4, 6, 3), dtype=np.uint8)
+    image[:, :, 1] = 200
+
+    assert write_image(path, image)
+    loaded = read_image(path)
+    assert loaded is not None
+    assert loaded.shape == image.shape
+    assert (loaded == image).all()

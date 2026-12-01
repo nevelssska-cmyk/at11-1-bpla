@@ -296,7 +296,7 @@ runs/tests/final_<id>/           протокол Ф1–Ф6, final_attempts.json
 | Реестр действий | `app.py --selftest` | повторный запуск: 0/6 подтверждено, 6/6 блокировано |
 | Приёмка C1–C8 | `app.py --tests` | 8/8 PASS, протокол в `runs/tests/<id>/protocol.md` |
 | Финальный профиль Ф1–Ф6 | `app.py --final --layout data\layouts\final_a.json` | 6/6 PASS на `final_a/b/c`, протокол и `final_attempts.json` |
-| Быстрые проверки | `python -m pytest tests -q` | 40 passed |
+| Быстрые проверки | `python -m pytest tests -q` | 41 passed |
 
 ## Скриншоты
 

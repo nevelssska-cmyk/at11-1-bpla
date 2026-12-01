@@ -364,7 +364,7 @@ py -3.13 -m venv .venv
 канал нагрузки неактивен; это внешняя проверка, прошивка автопилота не
 меняется.
 
-**Отметка о проверке (2026-12-01).** Полный набор `pytest tests -q` — 40
+**Отметка о проверке (2026-12-01).** Полный набор `pytest tests -q` — 41
 passed; `tests/test_power_on.py` — 3 passed; `app.py --selftest` — строка
 `PASS payload off at power-on`, итог `selftest: OK`.
 

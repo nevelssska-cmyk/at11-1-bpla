@@ -16,10 +16,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-import cv2
-
 from cv.calibration import Calibration, CalibrationError, calibrate, pixel_to_local
 from cv.detect import detect_plots
+from cv.image_io import read_image
 from cv.merge import merge_detections
 from cv.mission import apply_subset, build_mission, observation_map
 from cv.planner import plan
@@ -69,7 +68,7 @@ def _frame_meta(run_dir: Path, frame_id: str) -> dict:
 
 
 def _image(run_dir: Path, meta: dict):
-    image = cv2.imread(str(run_dir / meta["image"]))
+    image = read_image(run_dir / meta["image"])
     if image is None:
         raise PipelineError(f"cannot read image {meta['image']}")
     return image
