@@ -45,6 +45,12 @@ class Application:
             editor_ui_enabled=False,
             show_ursina_splash=False,
         )
+        # Ursina binds F10 to its own render-mode cycling and F12 to the editor
+        # UI.  The render-mode setter crashes on shader-less entities and the
+        # F10 binding fights the bench profile toggle, so drop these dev keys.
+        editor_input = getattr(window, "input_entity", None)
+        if editor_input is not None:
+            editor_input.input = None
         ui.create_canvas()
         window.color = color.rgb32(128, 176, 222)
         Sky()
