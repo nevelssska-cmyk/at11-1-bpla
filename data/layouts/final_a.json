@@ -1,0 +1,87 @@
+{
+  "version": 2,
+  "units": "m",
+  "coordinate_frame": "F",
+  "objects": [
+    {
+      "id": "P01",
+      "klass": "A",
+      "x": 1.9,
+      "y": 0.75,
+      "priority": 1
+    },
+    {
+      "id": "P02",
+      "klass": "A",
+      "x": 2.7,
+      "y": 1.55,
+      "priority": 2
+    },
+    {
+      "id": "P03",
+      "klass": "A",
+      "x": 3.5,
+      "y": 2.3,
+      "priority": 3
+    },
+    {
+      "id": "P04",
+      "klass": "A",
+      "x": 2.15,
+      "y": 2.95,
+      "priority": 4
+    },
+    {
+      "id": "P05",
+      "klass": "A",
+      "x": 3.65,
+      "y": 0.8,
+      "priority": 5
+    },
+    {
+      "id": "P06",
+      "klass": "A",
+      "x": 2.85,
+      "y": 3.35,
+      "priority": 6
+    },
+    {
+      "id": "P07",
+      "klass": "A",
+      "x": 5.1,
+      "y": 2.1,
+      "priority": 7
+    },
+    {
+      "id": "P08",
+      "klass": "A",
+      "x": 5.35,
+      "y": 3.25,
+      "priority": 8
+    },
+    {
+      "id": "P09",
+      "klass": "B",
+      "x": 4.05,
+      "y": 3.35,
+      "priority": 9
+    },
+    {
+      "id": "P10",
+      "klass": "U",
+      "x": 1.35,
+      "y": 2.65,
+      "priority": 10
+    }
+  ],
+  "starts": {
+    "recon": {
+      "x": 0.95,
+      "y": 1.7
+    },
+    "executor": {
+      "x": 3.0,
+      "y": 2.0
+    }
+  }
+}

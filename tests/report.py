@@ -17,7 +17,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 from shared.contracts import iso, read_json, write_json
 from shared.world import (
-    FIELD_H, FIELD_W, NO_FLY, PLOT_SIZE, expand_polygon,
+    EXEC_LIMIT_SECONDS, FIELD_H, FIELD_W, NO_FLY, PLOT_SIZE,
+    PROCESS_LIMIT_SECONDS, RECON_LIMIT_SECONDS, TARGET_RADIUS,
+    expand_polygon,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -274,7 +276,6 @@ def _rel(path) -> str:
 
 def write_protocol(bench_dir: str | Path, results: list, metrics: dict,
                    title: str = "Протокол испытаний АТ11-2") -> Path:
-    """B1 protocol: expected / received / duration / proof / retest."""
     bench_dir = Path(bench_dir)
     bench_dir.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -330,3 +331,201 @@ def write_protocol(bench_dir: str | Path, results: list, metrics: dict,
         "metrics": metrics,
     })
     return path
+
+
+# --------------------------------------------------------------------------- #
+# Task 3 final protocol: criteria, attempts, independent error table
+# --------------------------------------------------------------------------- #
+FINAL_DISPLAY = {"F1": "Ф1", "F2": "Ф2", "F3": "Ф3",
+                 "F4": "Ф4", "F5": "Ф5", "F6": "Ф6"}
+
+FINAL_FIX = {
+    "F1": "финальный профиль сохраняет текущую раскладку и пишет попытки",
+    "F2": "B/U и A в NFZ отсекаются до миссии, причины пишутся в отчёт CV",
+    "F3": "реестр действий читается из файла после перезапуска процесса",
+    "F4": "валидатор проверяет F, метры, TTL и версию калибровки до взлёта",
+    "F5": "статус uncertain ставится в момент включения LED и переживает сбой",
+    "F6": "потеря связи: LED off, удержание 2 с, посадка на месте; stale — сразу",
+}
+
+FINAL_RETEST = {
+    "F1": "повторить две зачётные попытки на той же раскладке",
+    "F2": "повторить при новом наборе B/U и A в NFZ",
+    "F3": "перезапустить приложение и повторить тот же файл",
+    "F4": "повторить с испорченным полем или просроченной картой",
+    "F5": "оборвать подтверждение и проверить отсутствие повтора",
+    "F6": "повторить потерю связи и позиции на стенде или борту",
+}
+
+
+def write_final_protocol(bench_dir: str | Path, results: list, metrics: dict,
+                         attempts: list[dict] | None = None,
+                         layout: list[dict] | None = None,
+                         title: str = "Протокол финальных испытаний Ф1–Ф6 АТ11-2"
+                         ) -> Path:
+    """Task 3 protocol with criteria, attempts, timings and error evidence."""
+    bench_dir = Path(bench_dir)
+    bench_dir.mkdir(parents=True, exist_ok=True)
+    attempts = list(attempts or [])
+    layout = list(layout or [])
+    best = _best_attempt(attempts)
+
+    lines = [
+        f"# {title}",
+        "",
+        f"- дата: {iso()}",
+        f"- python: {platform.python_version()} ({sys.platform})",
+        "- режим: очный финальный профиль, текущая раскладка (не базовая C1–C8)",
+        f"- участков на поле: {len(layout)}; "
+        f"A: {sum(1 for o in layout if o.get('klass') == 'A')}; "
+        f"B: {sum(1 for o in layout if o.get('klass') == 'B')}; "
+        f"U: {sum(1 for o in layout if o.get('klass') == 'U')}",
+        "",
+        "| № | Критерий | Ожидалось | Получено | Время | Результат | "
+        "Доказательство | Исправление | Повторная проверка |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for result in results:
+        proof = ", ".join(f"`{_rel(p).split(chr(92))[-1]}`"
+                          for p in result.proof.values() if p)
+        lines.append(
+            f"| {FINAL_DISPLAY.get(result.cid, result.cid)} | {result.title} | "
+            f"{result.expected} | {result.received} | {result.duration_s:.1f} с | "
+            f"{'PASS' if result.passed else 'FAIL'} | {proof} | "
+            f"{FINAL_FIX.get(result.cid, '—')} | "
+            f"{FINAL_RETEST.get(result.cid, '—')} |")
+    lines += ["", "## Подробности", ""]
+    for result in results:
+        lines += [f"### {FINAL_DISPLAY.get(result.cid, result.cid)} · {result.title}",
+                  ""]
+        lines += [f"- ожидалось: {result.expected}",
+                  f"- получено: {result.received}",
+                  f"- время: {result.duration_s:.2f} с",
+                  f"- результат: {'PASS' if result.passed else 'FAIL'}",
+                  f"- исправление: {FINAL_FIX.get(result.cid, '—')}",
+                  f"- повторная проверка: {FINAL_RETEST.get(result.cid, '—')}"]
+        if result.details:
+            lines.append("- шаги:")
+            lines += [f"  - {item}" for item in result.details]
+        if result.proof:
+            lines.append("- доказательства:")
+            lines += [f"  - {name}: `{_rel(p)}`" for name, p in result.proof.items()]
+        lines.append("")
+
+    if attempts:
+        lines += ["## Ф1 · попытки", "",
+                  "| Попытка | Обнаружено A | Подтверждено | Ошибки | Повторы | "
+                  "Макс. ошибка | Мин. запас | Разведка | CV | Исполнение | Итог | PASS |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for attempt in attempts:
+            lines.append(
+                f"| {attempt.get('attempt')} | "
+                f"{attempt.get('detected_allowed')}/{attempt.get('allowed_total')} | "
+                f"{attempt.get('confirmed_distinct')} | {attempt.get('wrong')} | "
+                f"{attempt.get('repeats')} | "
+                f"{_fmt_float(attempt.get('max_total_error_m'), 3)} м | "
+                f"{_fmt_float(attempt.get('min_spot_margin_m'), 3)} м | "
+                f"{_fmt_float(attempt.get('recon_s'), 1)} с | "
+                f"{_fmt_float(attempt.get('cv_s'), 1)} с | "
+                f"{_fmt_float(attempt.get('exec_s'), 1)} с | "
+                f"{attempt.get('total_s', 0):.0f} с | "
+                f"{'PASS' if attempt.get('passed') else 'FAIL'} |")
+        lines.append("")
+        lines += [
+            "Правило выбора: цели между попытками не суммируются; выбирается",
+            "лучшая безопасная попытка (нет ошибочных и повторных операций,",
+            "LED непрерывен, запас пятна неотрицателен).",
+            "",
+        ]
+        if best is not None:
+            lines += [f"**Лучшая безопасная попытка:** {best.get('attempt')} · "
+                      f"{best.get('confirmed_distinct')}/{best.get('allowed_total')} A · "
+                      f"макс. ошибка {_fmt_float(best.get('max_total_error_m'), 3)} м · "
+                      f"{best.get('total_s', 0):.0f} с", ""]
+            lines += [f"- миссия: `{_rel(best.get('mission_path'))}`" if best.get('mission_path') else "",
+                      f"- прогон: `{_rel(best.get('run_dir'))}`",
+                      f"- журнал: `{_rel(best.get('journal'))}`", ""]
+
+        lines += ["### Независимая таблица ошибок", ""]
+        for attempt in attempts:
+            lines += [f"#### Попытка {attempt.get('attempt')}", "",
+                      "| Участок | Карта, м | Факт LED, м | Ошибка разведки | "
+                      "Ошибка исполнения | Полная ошибка | Запас пятна | LED, с | Статус |",
+                      "|---|---|---|---|---|---|---|---|---|"]
+            for row in attempt.get("rows") or []:
+                map_xy = row.get("map_xy")
+                actual = row.get("actual_xy")
+                lines.append(
+                    f"| {row.get('plot_id')} | "
+                    f"{_fmt_xy(map_xy)} | {_fmt_xy(actual)} | "
+                    f"{_fmt_float(row.get('recon_error_m'), 3)} м | "
+                    f"{_fmt_float(row.get('exec_error_m'), 3)} м | "
+                    f"{_fmt_float(row.get('total_error_m'), 3)} м | "
+                    f"{_fmt_float(row.get('spot_margin_m'), 3)} м | "
+                    f"{_fmt_float(row.get('led_continuous_s'), 2)} | "
+                    f"{row.get('status')} |")
+            lines.append("")
+
+        lines += ["### Лимиты времени", "",
+                  "| Этап | Факт | Лимит | Результат |", "|---|---|---|---|"]
+        for attempt in attempts:
+            for name, value, limit in (
+                    ("разведка", attempt.get("recon_s"), RECON_LIMIT_SECONDS),
+                    ("обработка CV", attempt.get("cv_s"), PROCESS_LIMIT_SECONDS),
+                    ("исполнение", attempt.get("exec_s"), EXEC_LIMIT_SECONDS)):
+                try:
+                    ok = float(value) <= float(limit)
+                except (TypeError, ValueError):
+                    ok = False
+                lines.append(
+                    f"| {attempt.get('attempt')} · {name} | "
+                    f"{_fmt_float(value, 1)} с | {limit:.0f} с | "
+                    f"{'PASS' if ok else 'FAIL'} |")
+        lines.append("")
+
+    if metrics:
+        lines += ["## Показатели", "", "| Показатель | Значение |", "|---|---|"]
+        for name, value in metrics.items():
+            lines.append(f"| {name} | {value} |")
+        lines.append("")
+
+    path = bench_dir / "protocol.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    write_json(bench_dir / "protocol.json", {
+        "title": title,
+        "profile": "F",
+        "generated_at": iso(),
+        "python": platform.python_version(),
+        "layout": layout,
+        "results": [
+            {"id": r.cid, "display": FINAL_DISPLAY.get(r.cid, r.cid),
+             "title": r.title, "expected": r.expected,
+             "received": r.received, "passed": r.passed,
+             "duration_s": round(r.duration_s, 3),
+             "details": r.details, "fix": FINAL_FIX.get(r.cid, ""),
+             "retest": FINAL_RETEST.get(r.cid, ""),
+             "proof": {k: _rel(v) for k, v in r.proof.items()}}
+            for r in results
+        ],
+        "attempts": attempts,
+        "best_attempt": best,
+        "metrics": metrics,
+    })
+    return path
+
+
+def _best_attempt(attempts: list[dict]) -> dict | None:
+    safe = [a for a in attempts if a.get("safe")]
+    if not safe:
+        return None
+    return max(safe, key=lambda a: (
+        int(a.get("confirmed_distinct", 0)),
+        -float(a.get("max_total_error_m") or 99.0),
+        -float(a.get("total_s") or 1e9),
+    ))
+
+
+def _fmt_xy(point: dict | None) -> str:
+    if not point:
+        return "—"
+    return f"({_fmt_float(point.get('x'), 3)}; {_fmt_float(point.get('y'), 3)})"

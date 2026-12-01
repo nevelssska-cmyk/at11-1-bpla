@@ -11,7 +11,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from ursina import Entity, Texture, color
+from ursina import Entity, Texture, color, destroy
 
 from shared.contracts import new_id
 from sim import ui
@@ -20,7 +20,8 @@ from . import cases as case_module  # noqa: F401  (kept for discoverability)
 from .cases import (
     CASES, ORDER, BenchContext, CaseFailure, CaseResult, compute_metrics,
 )
-from .report import write_protocol
+from .final_cases import FINAL_CASES, FINAL_ORDER
+from .report import write_final_protocol, write_protocol
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = PROJECT_ROOT / "runs"
@@ -34,18 +35,33 @@ SHORT_TITLE = {
     "C6": "локализация",
     "C7": "ошибки",
     "C8": "бюджет",
+    "F1": "сквозная миссия",
+    "F2": "NFZ и B/U",
+    "F3": "перезапуск",
+    "F4": "неверная карта",
+    "F5": "UNCERTAIN",
+    "F6": "потеря связи",
 }
+
+DISPLAY_ID = {"F1": "Ф1", "F2": "Ф2", "F3": "Ф3",
+              "F4": "Ф4", "F5": "Ф5", "F6": "Ф6"}
 
 
 class BenchOverlay:
-    def __init__(self, app):
+    def __init__(self, app, profile: str = "C", attempt: str | None = None,
+                 layout=None):
         self.app = app
+        self.profile = "F" if str(profile).upper() == "F" else "C"
+        self.cases = FINAL_CASES if self.profile == "F" else CASES
+        self.order = list(FINAL_ORDER if self.profile == "F" else ORDER)
+        self.attempt = attempt
+        self.layout = layout
         self.visible = False
         self.running = False
         self.finished = False
         self.current_cid: str | None = None
         self.results: dict[str, CaseResult] = {}
-        self.order: list[str] = []
+        self.completed_order: list[str] = []
         self.error: str | None = None
         self.dir: Path | None = None
         self.ctx: BenchContext | None = None
@@ -75,10 +91,11 @@ class BenchOverlay:
         add(ui.panel(position=(0.0, -0.412), scale=(0.78, 0.080),
                      tint=color.rgba32(8, 13, 22, 240), name="bench_bottom"))
 
-        add(ui.label(None, "ИСПЫТАНИЯ C1–C8", (-0.855, 0.388), scale=0.58,
+        add(ui.label(None, "ИСПЫТАНИЯ C1–C8" if self.profile == "C"
+                     else "ФИНАЛ Ф1–Ф6", (-0.855, 0.388), scale=0.58,
                      tint=ui.ACCENT))
-        self.counter = add(ui.label(None, "готово 0/8", (-0.855, 0.352),
-                                    scale=0.44, tint=ui.MUTED))
+        self.counter = add(ui.label(None, f"готово 0/{len(self.order)}",
+                                    (-0.855, 0.352), scale=0.44, tint=ui.MUTED))
         self.run_all_btn = add(ui.button(None, "Прогнать все", (-0.760, 0.305),
                                          scale=(0.165, 0.036), text_size=0.44,
                                          on_click=self.start_all,
@@ -89,10 +106,10 @@ class BenchOverlay:
                                         name="bench_stop"))
 
         row_y = 0.252
-        for cid in ORDER:
-            case = CASES[cid]
-            add(ui.label(None, cid, (-0.852, row_y + 0.008), scale=0.46,
-                         tint=ui.INK))
+        for cid in self.order:
+            case = self.cases[cid]
+            add(ui.label(None, DISPLAY_ID.get(cid, cid), (-0.852, row_y + 0.008),
+                         scale=0.46, tint=ui.INK))
             add(ui.label(None, SHORT_TITLE.get(cid, case.title),
                          (-0.812, row_y + 0.008), scale=0.38, tint=ui.MUTED,
                          max_width=0.155))
@@ -146,6 +163,17 @@ class BenchOverlay:
             entity.enabled = False
 
     # ------------------------------------------------------------------ #
+    def destroy(self) -> None:
+        """Remove the overlay so another profile can build its own rows."""
+        if self.running:
+            self.stop()
+        for entity in self._entities:
+            try:
+                destroy(entity)
+            except Exception:
+                pass
+        self._entities.clear()
+
     def toggle(self) -> None:
         if self.visible:
             self.close()
@@ -179,12 +207,14 @@ class BenchOverlay:
         if self.running:
             return
         self._reset_run()
-        self._queue = list(only) if only else list(ORDER)
+        self._queue = list(only) if only else list(self.order)
         self.running = True
         self.finished = False
-        self.dir = RUNS_DIR / "tests" / new_id("bench")
+        self.dir = RUNS_DIR / "tests" / new_id("final" if self.profile == "F" else "bench")
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.ctx = BenchContext(self.app, self.dir)
+        self.ctx = BenchContext(self.app, self.dir, profile=self.profile,
+                                reset_layout=(self.profile == "C"),
+                                layout=self.layout, attempt=self.attempt)
         self._speed_before = self.app.speed
         self.app.set_speed(5.0)
         self.app.set_mode("work")
@@ -199,9 +229,11 @@ class BenchOverlay:
         self._queue = [cid]
         self.running = True
         self.finished = False
-        self.dir = RUNS_DIR / "tests" / new_id("bench")
+        self.dir = RUNS_DIR / "tests" / new_id("final" if self.profile == "F" else "bench")
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.ctx = BenchContext(self.app, self.dir)
+        self.ctx = BenchContext(self.app, self.dir, profile=self.profile,
+                                reset_layout=(self.profile == "C"),
+                                layout=self.layout, attempt=self.attempt)
         self._speed_before = self.app.speed
         self.app.set_speed(5.0)
         self.app.set_mode("work")
@@ -226,11 +258,11 @@ class BenchOverlay:
 
     def _reset_run(self) -> None:
         self.results.clear()
-        self.order.clear()
+        self.completed_order.clear()
         self.finished = False
         self.error = None
         self.current_cid = None
-        for cid in ORDER:
+        for cid in self.order:
             self._rows[cid]["state"].text = "—"
             self._rows[cid]["state"].color = ui.MUTED
         if self._map_entity is not None:
@@ -274,7 +306,8 @@ class BenchOverlay:
         except Exception as exc:  # defensive: never kill the app from the bench
             self._fail_current(CaseFailure(f"{type(exc).__name__}: {exc}"))
         if self.running and self.current_cid and time.time() - self._case_started > 0.4:
-            self.now_text.text = (f"{self.current_cid}: {CASES[self.current_cid].title} · "
+            self.now_text.text = (f"{DISPLAY_ID.get(self.current_cid, self.current_cid)}: "
+                                  f"{self.cases[self.current_cid].title} · "
                                   f"{time.time() - self._case_started:.0f} с")
 
     def _begin(self, cid: str) -> None:
@@ -285,10 +318,10 @@ class BenchOverlay:
         self.app.scene.clear_trail()
         self._rows[cid]["state"].text = "…"
         self._rows[cid]["state"].color = ui.WARN
-        case = CASES[cid]
-        self.now_title.text = f"{cid} · {case.title}"
+        case = self.cases[cid]
+        self.now_title.text = f"{DISPLAY_ID.get(cid, cid)} · {case.title}"
         self.now_text.text = "идёт сценарий"
-        self.case_title.text = f"{cid} · {case.title}"
+        self.case_title.text = f"{DISPLAY_ID.get(cid, cid)} · {case.title}"
         self.case_expected.text = self._wrap(f"ожидалось: {case.expected}", 44)
         self.case_received.text = "получено: …"
         self.case_details.text = ""
@@ -301,7 +334,7 @@ class BenchOverlay:
             self._fail_current(CaseFailure("сценарий не вернул результат"))
             return
         self.results[result.cid] = result
-        self.order.append(result.cid)
+        self.completed_order.append(result.cid)
         row = self._rows[result.cid]
         row["state"].text = "PASS" if result.passed else "FAIL"
         row["state"].color = ui.GOOD if result.passed else ui.BAD
@@ -315,7 +348,7 @@ class BenchOverlay:
 
     def _fail_current(self, exc: Exception) -> None:
         cid = self.current_cid or "?"
-        case = CASES.get(cid)
+        case = self.cases.get(cid)
         result = CaseResult(
             cid=cid, title=case.title if case else "?",
             expected=case.expected if case else "",
@@ -343,17 +376,18 @@ class BenchOverlay:
         busy = self.running
         ui.set_button(self.run_all_btn, not busy)
         ui.set_button(self.cancel_btn, busy)
-        for cid in ORDER:
+        for cid in self.order:
             ui.set_button(self._rows[cid]["button"], not busy)
 
     def _refresh_all(self) -> None:
         total = len(self.results)
         passed = sum(1 for r in self.results.values() if r.passed)
-        self.counter.text = f"готово {total}/8 · PASS {passed}"
+        self.counter.text = f"готово {total}/{len(self.order)} · PASS {passed}"
         self._refresh_buttons()
 
     def _show_result(self, result: CaseResult) -> None:
-        self.case_title.text = f"{result.cid} · {result.title}"
+        label = DISPLAY_ID.get(result.cid, result.cid)
+        self.case_title.text = f"{label} · {result.title}"
         self.case_expected.text = self._wrap(f"ожидалось: {result.expected}", 44)
         self.case_received.text = self._wrap(
             f"получено: {result.received} · {result.duration_s:.1f} с", 44)
@@ -370,7 +404,7 @@ class BenchOverlay:
             self._map_texture = Texture(str(map_path))
             self._map_entity.texture = self._map_texture
             self._map_entity.visible = True
-        self.now_title.text = (f"{result.cid} · {'PASS' if result.passed else 'FAIL'}")
+        self.now_title.text = (f"{label} · {'PASS' if result.passed else 'FAIL'}")
         self.now_text.text = result.received[:90]
 
     @staticmethod
@@ -384,7 +418,7 @@ class BenchOverlay:
     def _write_report(self) -> None:
         if self.dir is None:
             return
-        results = [self.results[cid] for cid in ORDER if cid in self.results]
+        results = [self.results[cid] for cid in self.order if cid in self.results]
         metrics = {}
         if self.ctx is not None and self.ctx._mission is not None:
             try:
@@ -392,7 +426,13 @@ class BenchOverlay:
             except Exception as exc:
                 metrics = {"Метрики": f"не рассчитаны: {exc}"}
         try:
-            path = write_protocol(self.dir, results, metrics)
+            if self.profile == "F":
+                path = write_final_protocol(
+                    self.dir, results, metrics,
+                    attempts=self.ctx.attempts if self.ctx is not None else [],
+                    layout=self.ctx.app.layout if self.ctx is not None else [])
+            else:
+                path = write_protocol(self.dir, results, metrics)
             try:
                 shown = path.relative_to(PROJECT_ROOT)
             except ValueError:
@@ -402,8 +442,12 @@ class BenchOverlay:
             self.status.text = f"протокол не записан: {exc}"
 
 # --------------------------------------------------------------------------- #
-def run_cli(app, only: list[str] | None = None) -> int:
-    """``app.py --tests``: run every scenario, print a table, exit with status."""
+def run_cli(app, only: list[str] | None = None, *,
+            profile: str = "C", attempt: str | None = None,
+            layout=None) -> int:
+    """``app.py --tests`` / ``--final``: run a profile and exit with status."""
+    if str(profile).upper() == "F":
+        app.set_bench_profile("F", attempt=attempt, layout=layout)
     bench = app.bench
     bench.open()
     bench.start_all(only)
@@ -412,16 +456,18 @@ def run_cli(app, only: list[str] | None = None) -> int:
         app.ursina.step()
     if bench.running:
         bench.stop()
-    results = [bench.results[cid] for cid in ORDER if cid in bench.results]
+    results = [bench.results[cid] for cid in bench.order if cid in bench.results]
     print()
     print(f"{'№':<3} {'сценарий':<32} {'результат':<9} {'время':>7}")
     for result in results:
-        print(f"{result.cid:<3} {result.title[:32]:<32} "
+        print(f"{DISPLAY_ID.get(result.cid, result.cid):<3} {result.title[:32]:<32} "
               f"{'PASS' if result.passed else 'FAIL':<9} {result.duration_s:7.1f}с")
     passed = sum(1 for r in results if r.passed)
     print(f"\nитог: {passed}/{len(results)} PASS")
     if bench.dir is not None:
         print(f"протокол: {bench.dir / 'protocol.md'}")
+        if bench.profile == "F":
+            print(f"попытки:  {bench.dir / 'final_attempts.json'}")
     if only:
         return 0 if passed == len(results) else 1
-    return 0 if passed == len(ORDER) else 1
+    return 0 if passed == len(bench.order) else 1

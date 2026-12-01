@@ -29,8 +29,9 @@ from shared.frames import LocalFrame
 from shared.journal import ActionRegistry, Journal
 from shared.world import (
     ALT_MIN, ALT_MAX, ALT_NOMINAL, EXEC_LIMIT_SECONDS, FORBIDDEN_EXPANSION,
-    HOME, OPERATION_SECONDS, SPEED_LIMIT, STABILIZE_SECONDS, TARGET_RADIUS,
-    distance_to_polygon, expand_polygon, point_in_poly, segment_intersects_polygon,
+    HOME, IMPACT_RADIUS, OPERATION_SECONDS, SPEED_LIMIT, STABILIZE_SECONDS,
+    TARGET_RADIUS, distance_to_polygon, expand_polygon, point_in_poly,
+    segment_intersects_polygon,
 )
 from sim.drone import Drone
 
@@ -40,6 +41,10 @@ RUNS_DIR = PROJECT_ROOT / "runs"
 
 LOCALIZATION_TIMEOUT_S = 0.3     # task C6: no LED with a fix older than 300 ms
 LOCALIZATION_WARN_S = 0.15
+# Task 3 / Ф6: a lost control link never triggers a blind return.  The
+# executor holds position for two seconds (a fresh fix is still available) and
+# then lands in place.  A stale fix at any moment means an immediate landing.
+LINK_HOLD_SECONDS = 2.0
 
 
 def known_calibration_versions(root: Path | None = None) -> set[str]:
@@ -101,6 +106,7 @@ class ExecutorRun:
         self.ended_at = None
         self.done = False
         self.failed = False
+        self.crashed = False
         self.error: str | None = None
         self.actions: list[dict] = []
         self.route_index = 0
@@ -111,6 +117,9 @@ class ExecutorRun:
         self.current_action: dict | None = None
         self.stable = 0.0
         self.led_time = 0.0
+        self.led_started_at: float | None = None
+        self.led_max_distance = 0.0
+        self.led_min_margin: float | None = None
         self._arrival_handled = False
 
         self.mission: dict | None = None
@@ -127,6 +136,8 @@ class ExecutorRun:
         self.localization_lost_at: float | None = None
         self.link_alive = True
         self.link_lost_at: float | None = None
+        self.link_hold_started = False
+        self.link_hold_done_at: float | None = None
 
         # abort bookkeeping
         self.aborted = False
@@ -233,8 +244,16 @@ class ExecutorRun:
         return self.localization_age_s <= LOCALIZATION_TIMEOUT_S
 
     def _update_navigation(self) -> None:
-        """Simulated navigation solution and control link (task C6)."""
+        """Simulated navigation solution and control link (task C6 / Ф6)."""
         lost_after = self.faults.get("localization_lost_after")
+        # Latch an injected loss: once the fix is lost during the operation it
+        # must stay lost.  Without this the 2 s link hold would look "fresh"
+        # again as soon as the LED timer is reset.
+        if lost_after is None and self.localization_lost_at is not None:
+            lost_after = self.localization_lost_at
+        if (lost_after is None and self.faults.get("localization_lost_during_led")
+                and self.phase == "led" and self.led_time >= 0.4):
+            lost_after = self.t
         if lost_after is not None and self.t >= float(lost_after):
             if self.localization_lost_at is None:
                 self.localization_lost_at = self.t
@@ -246,12 +265,61 @@ class ExecutorRun:
         self.localization_age_max = max(self.localization_age_max, self.localization_age_s)
 
         lost_at = self.faults.get("link_lost_after")
+        if (lost_at is None and self.faults.get("link_lost_during_led")
+                and self.phase == "led" and self.led_time >= 0.4):
+            lost_at = self.t
         link_ok = not (lost_at is not None and self.t >= float(lost_at))
         if not link_ok and self.link_alive:
             self.link_alive = False
             self.link_lost_at = self.t
             self.journal.log("link_lost", t_s=round(self.t, 3),
                              reason="injected_control_link_failure")
+
+    def _handle_link_loss(self, dt: float) -> bool:
+        """Ф6: no blind return; hold two seconds and land in place.
+
+        A stale fix makes even the hold meaningless, so the executor lands at
+        once.  The payload is switched off on the first lost-link step.
+        """
+        if not self._localization_fresh():
+            self.journal.log("link_loss_landing", reason="stale_localization",
+                             t_s=round(self.t, 3),
+                             position_age_s=round(self.localization_age_s, 3))
+            self._abort("control_link_lost_stale_localization", "land")
+            self._step_abort(dt)
+            return True
+
+        lost_at = self.link_lost_at if self.link_lost_at is not None else self.t
+        held = self.t - lost_at
+        if held < LINK_HOLD_SECONDS:
+            if not self.link_hold_started:
+                self.link_hold_started = True
+                self.drone.rig.set_led(False)
+                if self.phase == "led":
+                    self.led_interruptions.append(
+                        {"reason": "control_link_lost",
+                         "t_s": round(self.t, 3)})
+                    self.journal.log("led_interrupted", reason="control_link_lost",
+                                     t_s=round(self.t, 3),
+                                     led_seconds=round(self.led_time, 3))
+                    self.led_time = 0.0
+                self.journal.log("link_loss_hold_started",
+                                 t_s=round(self.t, 3),
+                                 hold_s=LINK_HOLD_SECONDS,
+                                 position_age_s=round(self.localization_age_s, 3))
+            # Hover in place at the current altitude; keep the payload off.
+            self.drone.rig.set_led(False)
+            self.drone.goto(self.drone.x, self.drone.y, ALT_NOMINAL)
+            self.drone.update(dt)
+            return True
+
+        self.journal.log("link_loss_hold_complete", t_s=round(self.t, 3),
+                         held_s=round(held, 3),
+                         position_age_s=round(self.localization_age_s, 3))
+        self.link_hold_done_at = self.t
+        self._abort("control_link_lost", "land")
+        self._step_abort(dt)
+        return True
 
     # ------------------------------------------------------------------ #
     def _goto_route(self) -> None:
@@ -311,25 +379,31 @@ class ExecutorRun:
 
     def _gate(self, target: dict, distance: float) -> tuple[bool, str]:
         tx, ty = target["point"]["x"], target["point"]["y"]
+        position_error = float(target.get("position_error_m", 1.0))
         target_forbidden = distance_to_polygon(tx, ty, _zone_vertices(self.mission)) <= FORBIDDEN_EXPANSION
         drone_forbidden = distance_to_polygon(self.drone.x, self.drone.y,
                                               _zone_vertices(self.mission)) <= FORBIDDEN_EXPANSION
-        return operation_gate(
+        permitted, reason = operation_gate(
             map_valid=bool(self._map_valid()),
             class_a=target.get("klass") == "A",
             position_fresh=self._localization_fresh(),
             link_ok=self.link_alive,
             altitude_m=self.drone.alt,
             stable_inside_area_seconds=self.stable,
-            position_error_m=float(target.get("position_error_m", 1.0)),
+            position_error_m=position_error,
             already_actioned=self.registry.is_done(target["action_id"]),
             distance_to_target_m=distance,
             target_in_forbidden=target_forbidden,
             drone_in_forbidden=drone_forbidden,
         )
+        if permitted and distance + position_error + IMPACT_RADIUS > TARGET_RADIUS:
+            # Task 3 success definition: even the physical spot, with the
+            # accepted map error, must fit inside the 0.25 m working area.
+            return False, "spot_outside_working_area"
+        return permitted, reason
 
     def _led_guard(self) -> tuple[bool, str]:
-        """Conditions that must hold during the whole 2 s operation (A4)."""
+        """Conditions that must hold during the whole 2 s operation (A4/Ф1)."""
         if not self._localization_fresh():
             return False, "stale_localization"
         if not self.link_alive:
@@ -343,8 +417,13 @@ class ExecutorRun:
         if target is None:
             return False, "no_target"
         tx, ty = target["point"]["x"], target["point"]["y"]
-        if math.hypot(self.drone.x - tx, self.drone.y - ty) > TARGET_RADIUS:
+        distance = math.hypot(self.drone.x - tx, self.drone.y - ty)
+        if distance > TARGET_RADIUS:
             return False, "outside_target_radius"
+        margin = (TARGET_RADIUS - distance
+                  - float(target.get("position_error_m", 0.0)) - IMPACT_RADIUS)
+        if margin < 0.0:
+            return False, "spot_outside_working_area"
         if not (ALT_MIN <= self.drone.alt <= ALT_MAX):
             return False, "altitude_out_of_range"
         if point_in_poly(self.drone.x, self.drone.y, _zone_vertices(self.mission)):
@@ -353,9 +432,16 @@ class ExecutorRun:
 
     # ------------------------------------------------------------------ #
     def _abort(self, reason: str, mode: str) -> None:
-        """Stop acting and end safely: return home or land in place (C3/C6)."""
+        """Stop acting and end safely: return home or land in place (C3/C6).
+
+        Task 3 policy: a return is allowed only while the navigation fix is
+        fresh *and* the control link is alive.  Otherwise the executor lands in
+        place, even when the caller asked for ``home``.
+        """
         if self.done or self.aborted:
             return
+        if mode == "home" and (not self._localization_fresh() or not self.link_alive):
+            mode = "land"
         self.aborted = True
         self.abort_reason = reason
         self.abort_point = (self.drone.x, self.drone.y)
@@ -374,7 +460,15 @@ class ExecutorRun:
             action["reason"] = reason
             action["position_age_s"] = round(self.localization_age_s, 3)
             if action.get("action_id"):
-                self.registry.mark(action["action_id"], "aborted", reason=reason)
+                entry = self.registry.get(action["action_id"]) or {}
+                if entry.get("status") == "uncertain":
+                    # The payload may already have been active: keep it
+                    # UNCERTAIN so a restart cannot silently repeat it.
+                    self.registry.mark(action["action_id"], "uncertain",
+                                       reason=reason,
+                                       target_id=action.get("target_id"))
+                else:
+                    self.registry.mark(action["action_id"], "aborted", reason=reason)
             self.actions.append(action)
         self.current_action = None
         self.current_target = None
@@ -433,17 +527,38 @@ class ExecutorRun:
         action = self.current_action
         if target is None or action is None:
             return
+        margin = (self.led_min_margin if self.led_min_margin is not None
+                  else TARGET_RADIUS - self.led_max_distance
+                  - float(target.get("position_error_m", 0.0)) - IMPACT_RADIUS)
         self.registry.mark(target["action_id"], "confirmed",
                            target_id=target["target_id"],
                            point=target["point"], at=iso(),
-                           position_error_m=float(target.get("position_error_m", 0.0)))
+                           position_error_m=float(target.get("position_error_m", 0.0)),
+                           actual_field={"x": round(self.drone.x, 4),
+                                         "y": round(self.drone.y, 4)},
+                           max_distance_m=round(self.led_max_distance, 4),
+                           spot_margin_m=round(margin, 4))
         action["status"] = "confirmed"
         action["operation_seconds"] = OPERATION_SECONDS
         action["position_age_s"] = round(self.localization_age_s, 3)
+        # Independent evidence: where the payload was actually lit and how much
+        # of the 0.25 m working area was left during the whole interval.
+        action["actual_field"] = {"x": round(self.drone.x, 4),
+                                  "y": round(self.drone.y, 4)}
+        action["actual_alt_m"] = round(self.drone.alt, 4)
+        action["led_continuous_s"] = round(self.led_time, 3)
+        action["led_started_at_s"] = round(self.led_started_at or 0.0, 3)
+        action["led_ended_at_s"] = round(self.t, 3)
+        action["max_distance_m"] = round(self.led_max_distance, 4)
+        action["spot_margin_m"] = round(margin, 4)
         self.actions.append(action)
         self.journal.log("led_confirmed", target_id=target["target_id"],
                          action_id=target["action_id"], point=target["point"],
+                         actual_field=action["actual_field"],
                          t_s=round(self.t, 3),
+                         led_continuous_s=action["led_continuous_s"],
+                         max_distance_m=action["max_distance_m"],
+                         spot_margin_m=action["spot_margin_m"],
                          position_age_s=round(self.localization_age_s, 3))
         self.current_target = None
         self.current_action = None
@@ -461,6 +576,12 @@ class ExecutorRun:
             self._step_abort(dt)
             return
 
+        # Ф6: safety of the link comes before the time budget and before any
+        # attempt to return.  A lost link is never a reason to fly home blind.
+        if not self.link_alive:
+            self._handle_link_loss(dt)
+            return
+
         if self.t > EXEC_LIMIT_SECONDS:
             self._abort("executor_time_limit", "home")
             self._step_abort(dt)
@@ -468,10 +589,6 @@ class ExecutorRun:
         deadline = self._budget_deadline()
         if deadline is not None and self.t > deadline:
             self._abort("budget_exhausted_with_reserve", "home")
-            self._step_abort(dt)
-            return
-        if not self.link_alive:
-            self._abort("control_link_lost", "home")
             self._step_abort(dt)
             return
         if not self._localization_fresh():
@@ -499,11 +616,10 @@ class ExecutorRun:
                                  t_s=round(self.t, 3),
                                  position_age_s=round(self.localization_age_s, 3),
                                  led_seconds=round(self.led_time, 3))
-                if reason in {"stale_localization", "forbidden_zone"}:
+                if reason in {"stale_localization", "forbidden_zone",
+                              "control_link_lost"}:
                     self._abort(reason, "land")
                 elif reason in {"invalid_map", "budget_exhausted_with_reserve"}:
-                    self._abort(reason, "home")
-                elif reason == "control_link_lost":
                     self._abort(reason, "home")
                 else:
                     self._skip_current(f"operation_interrupted:{reason}")
@@ -512,6 +628,32 @@ class ExecutorRun:
                     self._step_abort(dt)
                 return
             self.led_time += dt
+            target = self.current_target
+            if target is not None:
+                distance = math.hypot(self.drone.x - target["point"]["x"],
+                                      self.drone.y - target["point"]["y"])
+                margin = (TARGET_RADIUS - distance
+                          - float(target.get("position_error_m", 0.0))
+                          - IMPACT_RADIUS)
+                self.led_max_distance = max(self.led_max_distance, distance)
+                self.led_min_margin = (margin if self.led_min_margin is None
+                                       else min(self.led_min_margin, margin))
+            # Ф5: injected loss of confirmation (power loss, crash) leaves the
+            # registry entry UNCERTAIN because it was marked at LED start.
+            crash_after = self.faults.get("crash_after_led_on")
+            if crash_after is not None and self.led_time >= float(crash_after):
+                self.drone.rig.set_led(False)
+                self.crashed = True
+                self.phase = "crashed"
+                self.done = True
+                self.ended_at = utc_now()
+                self.journal.log("executor_lost",
+                                 reason="injected_crash_after_led_on",
+                                 t_s=round(self.t, 3),
+                                 led_seconds=round(self.led_time, 3),
+                                 action_id=(self.current_action or {}).get("action_id"))
+                self._write_summary()
+                return
             self.drone.update(dt)
             if self.led_time >= OPERATION_SECONDS:
                 self.drone.rig.set_led(False)
@@ -575,6 +717,11 @@ class ExecutorRun:
                 return
             self.phase = "led"
             self.led_time = 0.0
+            self.led_started_at = self.t
+            self.led_max_distance = d
+            self.led_min_margin = (TARGET_RADIUS - d
+                                   - float(target.get("position_error_m", 0.0))
+                                   - IMPACT_RADIUS)
             self.drone.rig.set_led(True)
             # The registry entry becomes "uncertain" for the duration of the
             # operation: a crash right now must not lead to a repeat.
@@ -585,9 +732,13 @@ class ExecutorRun:
                 self.current_action["distance_m"] = round(d, 4)
                 self.current_action["stable_seconds"] = round(self.stable, 3)
                 self.current_action["position_age_s"] = round(self.localization_age_s, 3)
+                self.current_action["led_started_at_s"] = round(self.t, 3)
             self.journal.log("led_command", target_id=target["target_id"],
                              action_id=target["action_id"],
                              point=target["point"], distance_m=round(d, 4),
+                             actual_field={"x": round(self.drone.x, 4),
+                                           "y": round(self.drone.y, 4)},
+                             spot_margin_m=round(self.led_min_margin, 4),
                              t_s=round(self.t, 3),
                              position_age_s=round(self.localization_age_s, 3),
                              position_error_m=float(target.get("position_error_m", 0.0)))
@@ -611,7 +762,9 @@ class ExecutorRun:
             self.journal.log("action_skipped", target_id=target["target_id"],
                              action_id=target["action_id"], reason=reason,
                              t_s=round(self.t, 3))
-            self.registry.mark(target["action_id"], "interrupted", reason=reason)
+            entry = self.registry.get(target["action_id"]) or {}
+            status = "uncertain" if entry.get("status") == "uncertain" else "interrupted"
+            self.registry.mark(target["action_id"], status, reason=reason)
         action.update({"status": "interrupted", "reason": reason})
         self.actions.append(action)
         self.current_target = None
@@ -637,10 +790,12 @@ class ExecutorRun:
             "ended_at": iso(self.ended_at or utc_now()),
             "t_end_s": round(self.t, 3),
             "status": ("failed" if self.failed
+                       else "lost" if self.crashed
                        else "aborted" if self.aborted
                        else "done" if self.done else "running"),
             "error": self.error,
             "aborted": self.aborted,
+            "crashed": self.crashed,
             "abort_reason": self.abort_reason,
             "abort_mode": self.abort_mode,
             "abort_point": ({"x": round(self.abort_point[0], 4),
@@ -651,6 +806,9 @@ class ExecutorRun:
             "localization_age_max_s": round(self.localization_age_max, 3),
             "link_lost_at_s": (round(self.link_lost_at, 3)
                                if self.link_lost_at is not None else None),
+            "link_hold_s": (round(self.link_hold_done_at - self.link_lost_at, 3)
+                            if self.link_hold_done_at is not None
+                            and self.link_lost_at is not None else None),
             "led_interruptions": self.led_interruptions,
             "uncertain_actions": self.uncertain_actions,
             "status_counts": self._status_counts(),
@@ -659,6 +817,7 @@ class ExecutorRun:
             "start_f": dict(zip(("x", "y"), self.start)),
             "local_frame_origin_f": dict(zip(("x", "y"), self.frame.origin)),
             "final_position_f": {"x": round(self.drone.x, 4), "y": round(self.drone.y, 4)},
+            "final_alt_m": round(self.drone.alt, 4),
             "route": [{"x": round(x, 4), "y": round(y, 4)} for x, y in self.route_f],
             "actions": self.actions,
             "journal": str(self.run_dir / "journal.jsonl"),
@@ -668,6 +827,8 @@ class ExecutorRun:
     def cancel(self) -> None:
         if self.done:
             return
+        self.journal.log("operator_intervention", action="cancel",
+                         t_s=round(self.t, 3))
         self._abort("cancelled_by_operator", "land")
         self._finish_abort()
 

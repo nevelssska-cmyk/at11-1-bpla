@@ -101,27 +101,42 @@ def build_bench_mission(points, *, version: str = "calib_bench",
 
 
 class BenchContext:
-    def __init__(self, app, bench_dir: str | Path):
+    def __init__(self, app, bench_dir: str | Path, *,
+                 profile: str = "C", reset_layout: bool = True,
+                 layout: tuple[list[dict], dict[str, tuple[float, float]]] | None = None,
+                 attempt: str | None = None):
         self.app = app
         self.dir = Path(bench_dir)
         (self.dir / "shots").mkdir(parents=True, exist_ok=True)
         (self.dir / "exec").mkdir(parents=True, exist_ok=True)
+        self.profile = profile
+        self.attempt = attempt or "training"
         self.registry = self.dir / "registry.json"
         self.calibration_version = "calib_bench"
         self.saved_layout = None
+        self.saved_starts: dict[str, tuple[float, float]] = {}
         self._mission: dict | None = None
         self._mission_path: str | None = None
         self._report: dict | None = None
         self._work = None
         self.c1_run: ExecutorRun | None = None
+        self.attempts: list[dict] = []
         self._write_bench_calibration()
-        # The protocol must be reproducible: run on the task's base layout and
-        # put the operator's field back afterwards.
-        from sim import scenario
-        self.saved_layout = scenario.copy_objects(self.app.layout)
-        self.saved_starts = dict(self.app.starts)
-        self.app.apply_layout(scenario.default_objects(), persist=False,
-                              starts=scenario.default_starts())
+        # The C protocol must be reproducible: run on the task's base layout
+        # and put the operator's field back afterwards.  The final profile
+        # (Ф1–Ф6) instead uses the field that is currently on the stand, or an
+        # explicitly imported ground-truth layout.
+        if reset_layout:
+            from sim import scenario
+            self.saved_layout = scenario.copy_objects(self.app.layout)
+            self.saved_starts = dict(self.app.starts)
+            self.app.apply_layout(scenario.default_objects(), persist=False,
+                                  starts=scenario.default_starts())
+        elif layout is not None:
+            self.saved_layout = [dict(obj) for obj in self.app.layout]
+            self.saved_starts = dict(self.app.starts)
+            self.app.apply_layout([dict(obj) for obj in layout[0]], persist=False,
+                                  starts=dict(layout[1]))
 
     def close(self) -> None:
         if self.saved_layout is not None:
@@ -183,6 +198,17 @@ class BenchContext:
         """Run the real recon + CV once and reuse the mission."""
         if self._mission is not None:
             return self._mission
+        yield from self.run_recon()
+        return self._mission
+
+    def run_recon(self, *, timeout_s: float = 300.0):
+        """Run recon + CV afresh; used by the final attempts and regressions.
+
+        Returns the CV pipeline result (``work.result``) after storing the
+        mission in the context.  The caller can therefore read the simulated
+        recon duration from ``work.recon.t`` and the CV wall time from
+        ``result.duration_s``.
+        """
         app = self.app
         app.set_mode("work")
         work = app.modes["work"]
@@ -192,7 +218,7 @@ class BenchContext:
         work.start_recon()
         yield from self.wait_until(
             lambda: work.phase in {"ready", "mission_invalid", "cv_failed", "recon_failed"},
-            timeout_s=300.0, label="разведка и CV")
+            timeout_s=timeout_s, label="разведка и CV")
         if not (work.phase == "ready" and work.mission_valid and work.mission):
             raise CaseFailure(
                 f"CV не дал валидную миссию: {work.phase} "
@@ -201,7 +227,9 @@ class BenchContext:
         self._mission_path = work.mission_path
         self._report = work.result.report
         self._work = work
-        return work.mission
+        self.recon_run = work.recon
+        self.cv_result = work.result
+        return work.result
 
     def fly(self, mission_path: str, *, faults: dict | None = None,
             registry: str | Path | None = None):
@@ -231,7 +259,9 @@ class BenchContext:
         return run
 
     def fast_executor(self, mission_path: str, *,
-                      registry: str | Path | None = None) -> ExecutorRun:
+                      registry: str | Path | None = None,
+                      faults: dict | None = None,
+                      max_steps: int = 20000) -> ExecutorRun:
         """Step an executor without rendering: used for pure regression checks."""
         self.app.set_mode("work")
         self.reset_drone("executor")
@@ -239,9 +269,9 @@ class BenchContext:
             self.app.drone, mission_path,
             self.dir / "exec" / new_id("bench_exec"),
             frame=self.app.local_frame("executor"), start=self.app.starts["executor"],
-            registry_path=registry or self.registry)
+            registry_path=registry or self.registry, faults=faults)
         guard = 0
-        while not run.done and guard < 20000:
+        while not run.done and guard < max_steps:
             run.step(0.05)
             guard += 1
         return run
@@ -318,6 +348,14 @@ def _route_is_safe(route: list[dict], expanded: list[dict]) -> bool:
     poly = [(p["x"], p["y"]) for p in expanded]
     return not any(segment_intersects_polygon(a, b, poly)
                    for a, b in zip(pts, pts[1:]))
+
+
+def rechecksum(mission: dict) -> dict:
+    """Re-sign a deliberately damaged mission (bench-only helper)."""
+    mission = dict(mission)
+    mission.pop("checksum", None)
+    mission["checksum"] = checksum_of(mission)
+    return mission
 
 
 # --------------------------------------------------------------------------- #
@@ -598,26 +636,30 @@ def case_c6(ctx: BenchContext):
     link_mission = ctx.make_mission([(3.3, 2.2)], mission_id=new_id("c6_link"))
     link_path = ctx.write_mission(link_mission, "c6_link")
     link_run = yield from ctx.fly(link_path, faults={"link_lost_after": 2.0})
+    hold_s = (round(link_run.link_hold_done_at - link_run.link_lost_at, 3)
+              if link_run.link_hold_done_at is not None
+              and link_run.link_lost_at is not None else None)
     link_ok = (bool(link_run) and link_run.aborted
                and link_run.abort_reason == "control_link_lost"
-               and link_run.abort_mode == "home")
+               and link_run.abort_mode == "land"
+               and link_run.link_hold_started
+               and hold_s is not None and hold_s >= 2.0)
     checks.append(link_ok)
-    home_distance = math.dist((link_run.drone.x, link_run.drone.y), HOME)
-    checks.append(home_distance < 0.15 and link_run.drone.alt <= 0.07)
-    details.append(f"потеря связи: причина={link_run.abort_reason}, "
-                   f"режим={link_run.abort_mode}, до HOME {home_distance:.2f} м, "
+    checks.append(bool(link_run) and link_run.drone.alt <= 0.07)
+    details.append(f"потеря связи: удержание {hold_s} с, причина="
+                   f"{link_run.abort_reason}, режим={link_run.abort_mode}, "
                    f"посадка {link_run.drone.alt:.3f} м")
 
     proof = ctx.proof_for("C6", mission=stale_mission, run=run,
                           extra="отказ навигации → аварийная посадка")
     proof["таймлайн связи"] = str(draw_timeline(
         collect_events(link_run.journal.path), ctx.dir / "timeline_C6_link.png",
-        max(link_run.t, 0.1), "C6 · потеря связи → возврат"))
+        max(link_run.t, 0.1), "C6 · потеря связи → посадка на месте"))
     proof["снимок"] = ctx.shot("C6_landed")
     passed = all(checks)
     received = ("LED off, аварийная посадка при потере локализации; "
-                "возврат и посадка при потере связи" if passed else
-                f"nav={nav_ok}, link={link_ok}, home_ok={home_distance < 0.15}")
+                "удержание 2 с и посадка на месте при потере связи" if passed else
+                f"nav={nav_ok}, link={link_ok}, hold={hold_s}")
     return _result("C6", case, started, passed, received, details, proof)
 
 

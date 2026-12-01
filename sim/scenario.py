@@ -124,23 +124,36 @@ def validate(objects: list[dict], strict_default: bool = False, *,
     return errors
 
 
+def read_layout(path: str | Path, *, legacy_home: bool = False) -> tuple[list[dict], dict[str, tuple[float, float]]]:
+    """Read and validate a layout JSON file without touching ``data/layout.json``.
+
+    Used by the final profile to import a ground-truth field for a reproducible
+    session.  The CV pipeline never reads this file; only the simulator scene
+    and the evaluation code use it.
+    """
+    payload = read_json(Path(path))
+    objects = payload["objects"]
+    if not isinstance(objects, list) or not objects:
+        raise ValueError("empty layout")
+    objects = [{**obj, "x": float(obj["x"]), "y": float(obj["y"]),
+                "klass": str(obj["klass"])} for obj in objects]
+    if "starts" in payload:
+        starts = {role: (float(payload["starts"][role]["x"]),
+                         float(payload["starts"][role]["y"])) for role in START_NAMES}
+    elif legacy_home:
+        starts = dict.fromkeys(START_NAMES, HOME)
+    else:
+        starts = default_starts()
+    errors = validate(objects, starts=starts)
+    if errors:
+        raise ValueError("layout fails physical checks: " + "; ".join(errors))
+    return objects, starts
+
+
 def load_layout() -> tuple[list[dict], dict[str, tuple[float, float]]]:
     """Applied layout; falls back to the task layout when the file is absent."""
     try:
-        payload = read_json(LAYOUT_PATH)
-        objects = payload["objects"]
-        if not isinstance(objects, list) or not objects:
-            raise ValueError("empty layout")
-        objects = [{**obj, "x": float(obj["x"]), "y": float(obj["y"]),
-                    "klass": str(obj["klass"])} for obj in objects]
-        if "starts" in payload:
-            starts = {role: (float(payload["starts"][role]["x"]),
-                             float(payload["starts"][role]["y"])) for role in START_NAMES}
-        else:
-            starts = dict.fromkeys(START_NAMES, HOME)
-        if validate(objects, starts=starts):
-            raise ValueError("layout fails physical checks")
-        return objects, starts
+        return read_layout(LAYOUT_PATH, legacy_home=True)
     except (OSError, ValueError, KeyError, TypeError):
         return default_objects(), default_starts()
 

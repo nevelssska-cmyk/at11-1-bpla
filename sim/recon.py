@@ -8,6 +8,7 @@ navigation solution while the world exists independently.
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 from shared.contracts import file_sha256, iso, new_id, utc_now, write_json
@@ -21,8 +22,12 @@ from sim.drone import Drone
 
 # The survey grid is defined in the field frame as a design input.  The
 # controller receives the same points converted to L_recon and never uses F.
+# Nine columns reach x = 5.7 m, so a card on the right edge stays inside the
+# camera swath.  The 3.3 experiment reproduces the previous eight-column scan
+# with ``BPLA_RECON_COLUMNS=8``.
 LANES_Y = (1.05, 2.20, 3.20)
-XS = tuple(0.9 + 0.6 * i for i in range(8))
+RECON_COLUMNS = int(os.environ.get("BPLA_RECON_COLUMNS", "9"))
+XS = tuple(0.9 + 0.6 * i for i in range(RECON_COLUMNS))
 CALIB_POINT = (0.8, 0.8)
 
 

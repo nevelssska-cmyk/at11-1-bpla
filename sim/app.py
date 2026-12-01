@@ -75,6 +75,17 @@ class Application:
         self.set_speed(1.0)
         self.set_mode("free")
 
+    def set_bench_profile(self, profile: str, *, attempt: str | None = None,
+                          layout=None) -> None:
+        """Rebuild the F9 overlay for C1–C8 or the final profile Ф1–Ф6."""
+        profile = "F" if str(profile).upper() == "F" else "C"
+        if (self.bench.profile == profile and self.bench.attempt == attempt
+                and self.bench.layout is layout and self.bench.order):
+            return
+        self.bench.destroy()
+        self.bench = BenchOverlay(self, profile=profile, attempt=attempt,
+                                  layout=layout)
+
     # ------------------------------------------------------------------ #
     def _build_top_bar(self) -> None:
         self.add_top = ui.panel(position=(0.0, 0.455), scale=(1.72, 0.06),
@@ -540,8 +551,12 @@ def main() -> None:
                         help="with --shot: fill the manual map with a demo layout")
     parser.add_argument("--tests", action="store_true",
                         help="run the C1-C8 acceptance scenarios and write a protocol")
+    parser.add_argument("--final", action="store_true",
+                        help="run the final profile F1-F6 (Ф1-Ф6) on the current layout")
+    parser.add_argument("--layout", type=str, default=None,
+                        help="with --final: import a ground-truth layout JSON for this session")
     parser.add_argument("--only", type=str, default=None,
-                        help="with --tests: comma-separated scenario ids, e.g. C3,C6")
+                        help="with --tests/--final: comma-separated scenario ids")
     parser.add_argument("--bench", action="store_true",
                         help="open the acceptance bench overlay (with --shot)")
     parser.add_argument("--speed", type=float, default=1.0)
@@ -550,11 +565,19 @@ def main() -> None:
     APP = Application()
     APP.set_speed(args.speed)
 
-    if args.tests:
+    if args.tests or args.final:
         only = None
         if args.only:
             only = [part.strip().upper() for part in args.only.split(",") if part.strip()]
-        code = run_cli(APP, only)
+        profile = "F" if args.final else "C"
+        layout = None
+        if args.layout:
+            if not args.final:
+                parser.error("--layout is only valid with --final")
+            objects, starts = scenario.read_layout(args.layout)
+            layout = (objects, starts)
+            APP.apply_layout(objects, persist=False, starts=starts)
+        code = run_cli(APP, only, profile=profile, layout=layout)
         sys.stdout.flush()
         base.userExit()
         os._exit(code)
