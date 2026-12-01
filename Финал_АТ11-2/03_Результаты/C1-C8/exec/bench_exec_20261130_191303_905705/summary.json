@@ -1,0 +1,74 @@
+{
+  "run_id": "bench_exec_20261130_191303_905705",
+  "mission_id": "c5_mission_20261130_191302_397104",
+  "mission_path": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\bench_20261130_191232_200868\\c5_first.json",
+  "started_at": "2026-11-30T19:13:04.039Z",
+  "ended_at": "2026-11-30T19:13:04.081Z",
+  "t_end_s": 5.35,
+  "status": "done",
+  "error": null,
+  "aborted": false,
+  "crashed": false,
+  "abort_reason": null,
+  "abort_mode": null,
+  "abort_point": null,
+  "budget_s": null,
+  "reserve_s": 20.0,
+  "localization_age_max_s": 0.0,
+  "link_lost_at_s": null,
+  "link_hold_s": null,
+  "led_interruptions": [],
+  "uncertain_actions": [],
+  "status_counts": {
+    "blocked": 1
+  },
+  "validation_errors": [],
+  "local_frame": "L_exec",
+  "start_f": {
+    "x": 3.0,
+    "y": 2.0
+  },
+  "local_frame_origin_f": {
+    "x": 3.0,
+    "y": 2.0
+  },
+  "final_position_f": {
+    "x": 3.0,
+    "y": 2.0
+  },
+  "final_alt_m": 0.0525,
+  "route": [
+    {
+      "x": 3.0,
+      "y": 2.0
+    },
+    {
+      "x": 3.3,
+      "y": 2.2
+    },
+    {
+      "x": 3.0,
+      "y": 2.0
+    }
+  ],
+  "actions": [
+    {
+      "target_id": "T01",
+      "action_id": "c5_mission_20261130_191302_397104-T01",
+      "class": "A",
+      "point_field": {
+        "x": 3.3,
+        "y": 2.2
+      },
+      "point_local": {
+        "x": -0.3503118149009062,
+        "y": -0.08533248115948122
+      },
+      "status": "blocked",
+      "reason": "duplicate_action_blocked",
+      "distance_m": 0.0,
+      "position_age_s": 0.0
+    }
+  ],
+  "journal": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\bench_20261130_191232_200868\\exec\\bench_exec_20261130_191303_905705\\journal.jsonl"
+}

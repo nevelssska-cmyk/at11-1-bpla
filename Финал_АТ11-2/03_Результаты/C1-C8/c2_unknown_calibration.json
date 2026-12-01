@@ -1,0 +1,47 @@
+{
+  "mission_id": "bench_mission_20261130_191257_885134",
+  "coordinate_frame": "F",
+  "units": "m",
+  "created_at": "2026-11-30T19:12:57.885Z",
+  "valid_until": "2026-11-30T19:22:57.885Z",
+  "calibration_version": "calib_unknown_bench",
+  "targets": [
+    {
+      "target_id": "T01",
+      "action_id": "bench_mission_20261130_191257_885134-T01",
+      "klass": "A",
+      "point": {
+        "x": 2.4,
+        "y": 2.0
+      },
+      "position_error_m": 0.07,
+      "priority": 1
+    }
+  ],
+  "forbidden": [
+    {
+      "zone_id": "NFZ-1",
+      "vertices": [
+        {
+          "x": 4.6,
+          "y": 1.5
+        },
+        {
+          "x": 5.9,
+          "y": 1.2
+        },
+        {
+          "x": 5.9,
+          "y": 3.8
+        },
+        {
+          "x": 4.6,
+          "y": 3.4
+        }
+      ]
+    }
+  ],
+  "rejected": [],
+  "note": "acceptance bench mission",
+  "checksum": "b189c7e3760d85100afafcda29e5721cceb3ca9290f6b78e0f9db3529d90b9e7"
+}

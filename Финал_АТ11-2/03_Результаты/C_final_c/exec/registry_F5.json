@@ -1,0 +1,8 @@
+{
+  "f5_mission_20261130_191204_699104-T01": {
+    "status": "uncertain",
+    "updated_at": "2026-11-30T19:12:04.843514+00:00",
+    "target_id": "T01",
+    "reason": "led_in_progress"
+  }
+}

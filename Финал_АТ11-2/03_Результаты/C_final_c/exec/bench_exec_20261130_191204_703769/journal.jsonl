@@ -1,0 +1,6 @@
+{"t_wall": "2026-11-30T19:12:04.819Z", "event": "mission_loaded", "mission_id": "f5_mission_20261130_191204_699104", "mission_path": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\f5_mission.json", "targets": 1, "route_points": 3, "local_frame": "L_exec", "start_f": {"x": 3.0, "y": 2.0}, "budget_s": null, "reserve_s": 20.0, "uncertain_actions": []}
+{"t_wall": "2026-11-30T19:12:04.823Z", "event": "waypoint", "t_s": 0.05, "index": 0, "x": 3.0, "y": 2.0}
+{"t_wall": "2026-11-30T19:12:04.836Z", "event": "waypoint", "t_s": 3.2, "index": 1, "x": 2.2, "y": 3.0}
+{"t_wall": "2026-11-30T19:12:04.838Z", "event": "stabilize_start", "target_id": "T01", "action_id": "f5_mission_20261130_191204_699104-T01", "point": {"x": 2.2, "y": 3.0}, "t_s": 3.2, "position_age_s": 0.0, "position_error_m": 0.07}
+{"t_wall": "2026-11-30T19:12:04.849Z", "event": "led_command", "target_id": "T01", "action_id": "f5_mission_20261130_191204_699104-T01", "point": {"x": 2.2, "y": 3.0}, "distance_m": 0.0, "actual_field": {"x": 2.2, "y": 3.0}, "spot_margin_m": 0.14, "t_s": 4.2, "position_age_s": 0.0, "position_error_m": 0.07}
+{"t_wall": "2026-11-30T19:12:04.853Z", "event": "executor_lost", "reason": "injected_crash_after_led_on", "t_s": 4.65, "led_seconds": 0.45, "action_id": "f5_mission_20261130_191204_699104-T01"}

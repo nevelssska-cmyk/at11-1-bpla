@@ -1,0 +1,8 @@
+{
+  "f6_both_20261130_191209_052765-T01": {
+    "status": "uncertain",
+    "updated_at": "2026-11-30T19:12:10.078837+00:00",
+    "reason": "control_link_lost_stale_localization",
+    "target_id": "T01"
+  }
+}

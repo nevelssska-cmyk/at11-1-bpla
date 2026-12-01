@@ -1,0 +1,8 @@
+{
+  "f6_stale_20261130_191004_826354-T01": {
+    "status": "uncertain",
+    "updated_at": "2026-11-30T19:10:05.850656+00:00",
+    "reason": "stale_localization",
+    "target_id": "T01"
+  }
+}

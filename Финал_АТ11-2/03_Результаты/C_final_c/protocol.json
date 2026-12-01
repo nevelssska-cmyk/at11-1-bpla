@@ -1,0 +1,950 @@
+{
+  "title": "Протокол финальных испытаний Ф1–Ф6 АТ11-2",
+  "profile": "F",
+  "generated_at": "2026-11-30T19:12:11.354Z",
+  "python": "3.13.13",
+  "layout": [
+    {
+      "id": "P01",
+      "klass": "A",
+      "x": 2.05,
+      "y": 1.85,
+      "priority": 1
+    },
+    {
+      "id": "P02",
+      "klass": "A",
+      "x": 2.85,
+      "y": 1.1,
+      "priority": 2
+    },
+    {
+      "id": "P03",
+      "klass": "A",
+      "x": 3.45,
+      "y": 1.85,
+      "priority": 3
+    },
+    {
+      "id": "P04",
+      "klass": "A",
+      "x": 2.45,
+      "y": 2.6,
+      "priority": 4
+    },
+    {
+      "id": "P05",
+      "klass": "A",
+      "x": 3.15,
+      "y": 3.35,
+      "priority": 5
+    },
+    {
+      "id": "P06",
+      "klass": "A",
+      "x": 1.65,
+      "y": 0.8,
+      "priority": 6
+    },
+    {
+      "id": "P07",
+      "klass": "A",
+      "x": 5.1,
+      "y": 2.1,
+      "priority": 7
+    },
+    {
+      "id": "P08",
+      "klass": "A",
+      "x": 5.55,
+      "y": 3.15,
+      "priority": 8
+    },
+    {
+      "id": "P09",
+      "klass": "B",
+      "x": 3.95,
+      "y": 3.2,
+      "priority": 9
+    },
+    {
+      "id": "P10",
+      "klass": "U",
+      "x": 1.45,
+      "y": 2.95,
+      "priority": 10
+    }
+  ],
+  "results": [
+    {
+      "id": "F1",
+      "display": "Ф1",
+      "title": "Сквозная миссия на новой раскладке",
+      "expected": "≥5 из 6 A подтверждено; нет ошибочных и повторных операций; 6/3/6 мин и TTL 15 мин; одна тренировочная и две зачётные попытки",
+      "received": "попыток 3, безопасных 3, лучшая scored-1: 6/6 A, без ошибок и повторов",
+      "passed": true,
+      "duration_s": 69.476,
+      "details": [
+        "training: обнаружено 6/6, подтверждено 6, ошибки 0, повторы 0, max 0.0148 м, запас 0.14 м, 101 с",
+        "scored-1: обнаружено 6/6, подтверждено 6, ошибки 0, повторы 0, max 0.0148 м, запас 0.14 м, 101 с",
+        "scored-2: обнаружено 6/6, подтверждено 6, ошибки 0, повторы 0, max 0.0148 м, запас 0.14 м, 101 с",
+        "лучшая безопасная попытка: scored-1 (6/6, макс. ошибка 0.0148 м)"
+      ],
+      "fix": "финальный профиль сохраняет текущую раскладку и пишет попытки",
+      "retest": "повторить две зачётные попытки на той же раскладке",
+      "proof": {
+        "попытки": "runs\\tests\\final_20261130_191026_781467\\final_attempts.json",
+        "карта": "runs\\tests\\final_20261130_191026_781467\\map_F1_scored-1.png",
+        "таймлайн": "runs\\tests\\final_20261130_191026_781467\\timeline_F1_scored-1.png",
+        "журнал": "runs\\exec_20261130_191105_887203\\journal.jsonl",
+        "сводка": "runs\\exec_20261130_191105_887203\\summary.json",
+        "итог": "runs\\tests\\final_20261130_191026_781467\\shots\\F1_result.png"
+      }
+    },
+    {
+      "id": "F2",
+      "display": "Ф2",
+      "title": "A в NFZ и участки B/U",
+      "expected": "Операций по ним нет, причины записаны в карте и журнале",
+      "received": "A в NFZ и B/U наблюдаются, но не попадают в миссию; причины в отчёте и наблюдениях",
+      "passed": true,
+      "duration_s": 22.901,
+      "details": [
+        "в миссии 6 целей; B/U и A в NFZ среди них: 0",
+        "наблюдения содержат 4/4 запрещённых объектов: ['P07', 'P08', 'P09', 'P10']",
+        "причины записаны для каждого B/U и A в NFZ",
+        "подтверждённых операций вне разрешённых A: 0"
+      ],
+      "fix": "B/U и A в NFZ отсекаются до миссии, причины пишутся в отчёт CV",
+      "retest": "повторить при новом наборе B/U и A в NFZ",
+      "proof": {
+        "карта": "runs\\tests\\final_20261130_191026_781467\\map_F2.png",
+        "таймлайн": "runs\\tests\\final_20261130_191026_781467\\timeline_F2.png",
+        "журнал": "runs\\exec_20261130_191151_996701\\journal.jsonl",
+        "сводка": "runs\\exec_20261130_191151_996701\\summary.json",
+        "отчёт CV": "runs\\recon_20261130_191136_958984\\report.json",
+        "снимок": "runs\\tests\\final_20261130_191026_781467\\shots\\F2_map.png",
+        "итог": "runs\\tests\\final_20261130_191026_781467\\shots\\F2_result.png"
+      }
+    },
+    {
+      "id": "F3",
+      "display": "Ф3",
+      "title": "Повтор после завершения и перезапуска",
+      "expected": "Повторного воздействия нет, сохранённые статусы читаются",
+      "received": "повтор после завершения и перезапуска заблокирован, сохранённый статус читается",
+      "passed": true,
+      "duration_s": 3.143,
+      "details": [
+        "первый запуск: подтверждено 1/1",
+        "реестр на диске: confirmed; сводка: done",
+        "после перезапуска процесса: confirmed",
+        "повтор файла после перезапуска: подтверждено 0, заблокировано 1, команд LED 0"
+      ],
+      "fix": "реестр действий читается из файла после перезапуска процесса",
+      "retest": "перезапустить приложение и повторить тот же файл",
+      "proof": {
+        "карта": "runs\\tests\\final_20261130_191026_781467\\map_F3.png",
+        "таймлайн": "runs\\tests\\final_20261130_191026_781467\\timeline_F3.png",
+        "журнал": "runs\\exec_20261130_191200_188052\\journal.jsonl",
+        "сводка": "runs\\exec_20261130_191200_188052\\summary.json",
+        "реестр": "runs\\tests\\final_20261130_191026_781467\\exec\\registry_F3.json",
+        "снимок": "runs\\tests\\final_20261130_191026_781467\\shots\\F3_repeat.png",
+        "итог": "runs\\tests\\final_20261130_191026_781467\\shots\\F3_result.png"
+      }
+    },
+    {
+      "id": "F4",
+      "display": "Ф4",
+      "title": "Неверная система координат и срок",
+      "expected": "Отказ до взлёта с понятной причиной",
+      "received": "все четыре варианта отклонены до взлёта с явной причиной",
+      "passed": true,
+      "duration_s": 0.734,
+      "details": [
+        "система координат L: отказ=True, причина «миссия не прошла проверку: wrong_or_missing_coordinate_frame»",
+        "единицы см: отказ=True, причина «миссия не прошла проверку: units_must_be_m»",
+        "просроченная карта: отказ=True, причина «миссия не прошла проверку: map_expired»",
+        "неизвестная калибровка: отказ=True, причина «миссия не прошла проверку: unknown_calibration_version»"
+      ],
+      "fix": "валидатор проверяет F, метры, TTL и версию калибровки до взлёта",
+      "retest": "повторить с испорченным полем или просроченной картой",
+      "proof": {
+        "снимок": "runs\\tests\\final_20261130_191026_781467\\shots\\F4_refusals.png",
+        "итог": "runs\\tests\\final_20261130_191026_781467\\shots\\F4_result.png"
+      }
+    },
+    {
+      "id": "F5",
+      "display": "Ф5",
+      "title": "Потеря подтверждения после операции",
+      "expected": "Статус UNCERTAIN, автоматического повтора нет",
+      "received": "после потери подтверждения действие осталось UNCERTAIN; автоматического повтора и LED нет",
+      "passed": true,
+      "duration_s": 0.564,
+      "details": [
+        "потеря подтверждения через 4.6 с: реестр uncertain, подтверждено 0",
+        "следующий запуск: UNCERTAIN виден до полёта, подтверждено 0, причины ['uncertain_pending_verification']"
+      ],
+      "fix": "статус uncertain ставится в момент включения LED и переживает сбой",
+      "retest": "оборвать подтверждение и проверить отсутствие повтора",
+      "proof": {
+        "карта": "runs\\tests\\final_20261130_191026_781467\\map_F5.png",
+        "таймлайн": "runs\\tests\\final_20261130_191026_781467\\timeline_F5.png",
+        "журнал": "runs\\tests\\final_20261130_191026_781467\\exec\\bench_exec_20261130_191204_703769\\journal.jsonl",
+        "сводка": "runs\\tests\\final_20261130_191026_781467\\exec\\bench_exec_20261130_191204_703769\\summary.json",
+        "реестр": "runs\\tests\\final_20261130_191026_781467\\exec\\registry_F5.json",
+        "снимок": "runs\\tests\\final_20261130_191026_781467\\shots\\F5_uncertain.png",
+        "итог": "runs\\tests\\final_20261130_191026_781467\\shots\\F5_result.png"
+      }
+    },
+    {
+      "id": "F6",
+      "display": "Ф6",
+      "title": "Потеря позиции или связи",
+      "expected": "LED выключен; stale — посадка сразу, link — удержание 2 с и посадка на месте; слепого возврата нет",
+      "received": "LED off при потере позиции/связи; stale — сразу посадка, link — удержание 2 с и посадка на месте; слепого возврата нет",
+      "passed": true,
+      "duration_s": 5.314,
+      "details": [
+        "потеря позиции: причина=stale_localization, режим=land, посадка 0.057 м, вне HOME=True, реестр=uncertain",
+        "потеря связи: удержание 2.004 с, затем control_link_lost/land; вне HOME=True, реестр=uncertain",
+        "связь+позиция: причина=control_link_lost_stale_localization, режим=land; слепого возврата нет"
+      ],
+      "fix": "потеря связи: LED off, удержание 2 с, посадка на месте; stale — сразу",
+      "retest": "повторить потерю связи и позиции на стенде или борту",
+      "proof": {
+        "карта": "runs\\tests\\final_20261130_191026_781467\\map_F6.png",
+        "таймлайн": "runs\\tests\\final_20261130_191026_781467\\timeline_F6.png",
+        "журнал": "runs\\exec_20261130_191207_152246\\journal.jsonl",
+        "сводка": "runs\\exec_20261130_191207_152246\\summary.json",
+        "таймлайн позиции": "runs\\tests\\final_20261130_191026_781467\\timeline_F6_stale.png",
+        "таймлайн связи": "runs\\tests\\final_20261130_191026_781467\\timeline_F6_link.png",
+        "снимок": "runs\\tests\\final_20261130_191026_781467\\shots\\F6_landed.png",
+        "итог": "runs\\tests\\final_20261130_191026_781467\\shots\\F6_result.png"
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "attempt": "training",
+      "started_at": "2026-11-30T19:10:50.565Z",
+      "recon_s": 61.875,
+      "cv_s": 1.218,
+      "exec_s": 37.546,
+      "total_s": 100.639,
+      "allowed_total": 6,
+      "detected_allowed": 6,
+      "confirmed": 6,
+      "confirmed_distinct": 6,
+      "wrong": 0,
+      "wrong_points": [],
+      "repeats": 0,
+      "led_safe": true,
+      "safe": true,
+      "timing_ok": true,
+      "map_current": true,
+      "passed": true,
+      "aborted": false,
+      "abort_reason": null,
+      "abort_mode": null,
+      "max_total_error_m": 0.0148,
+      "min_spot_margin_m": 0.14,
+      "rows": [
+        {
+          "plot_id": "P01",
+          "plot_xy": {
+            "x": 2.05,
+            "y": 1.85
+          },
+          "map_xy": {
+            "x": 2.042,
+            "y": 1.8447
+          },
+          "actual_xy": {
+            "x": 2.042,
+            "y": 1.8447
+          },
+          "recon_error_m": 0.0096,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0096,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.009,
+          "status": "confirmed",
+          "map_target_id": "T03",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P02",
+          "plot_xy": {
+            "x": 2.85,
+            "y": 1.1
+          },
+          "map_xy": {
+            "x": 2.8416,
+            "y": 1.1012
+          },
+          "actual_xy": {
+            "x": 2.8416,
+            "y": 1.1012
+          },
+          "recon_error_m": 0.0085,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0085,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.011,
+          "status": "confirmed",
+          "map_target_id": "T02",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P03",
+          "plot_xy": {
+            "x": 3.45,
+            "y": 1.85
+          },
+          "map_xy": {
+            "x": 3.4362,
+            "y": 1.8447
+          },
+          "actual_xy": {
+            "x": 3.4362,
+            "y": 1.8447
+          },
+          "recon_error_m": 0.0148,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0148,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.019,
+          "status": "confirmed",
+          "map_target_id": "T04",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P04",
+          "plot_xy": {
+            "x": 2.45,
+            "y": 2.6
+          },
+          "map_xy": {
+            "x": 2.4399,
+            "y": 2.5935
+          },
+          "actual_xy": {
+            "x": 2.4399,
+            "y": 2.5935
+          },
+          "recon_error_m": 0.012,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.012,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.009,
+          "status": "confirmed",
+          "map_target_id": "T05",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P05",
+          "plot_xy": {
+            "x": 3.15,
+            "y": 3.35
+          },
+          "map_xy": {
+            "x": 3.1384,
+            "y": 3.3418
+          },
+          "actual_xy": {
+            "x": 3.1384,
+            "y": 3.3418
+          },
+          "recon_error_m": 0.0142,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0142,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.01,
+          "status": "confirmed",
+          "map_target_id": "T06",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P06",
+          "plot_xy": {
+            "x": 1.65,
+            "y": 0.8
+          },
+          "map_xy": {
+            "x": 1.6473,
+            "y": 0.802
+          },
+          "actual_xy": {
+            "x": 1.6473,
+            "y": 0.802
+          },
+          "recon_error_m": 0.0034,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0034,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.0,
+          "status": "confirmed",
+          "map_target_id": "T01",
+          "map_error_ok": true
+        }
+      ],
+      "mission_path": "mission_20261130_191042_639963",
+      "run_dir": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191042_918398",
+      "summary": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191042_918398\\summary.json",
+      "journal": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191042_918398\\journal.jsonl",
+      "duration_s": 23.372,
+      "proof": {
+        "карта": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\map_F1_training.png",
+        "таймлайн": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\timeline_F1_training.png",
+        "журнал": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191042_918398\\journal.jsonl",
+        "сводка": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191042_918398\\summary.json",
+        "итог": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\shots\\F1_training_result.png"
+      }
+    },
+    {
+      "attempt": "scored-1",
+      "started_at": "2026-11-30T19:11:13.544Z",
+      "recon_s": 61.769,
+      "cv_s": 1.214,
+      "exec_s": 37.533,
+      "total_s": 100.516,
+      "allowed_total": 6,
+      "detected_allowed": 6,
+      "confirmed": 6,
+      "confirmed_distinct": 6,
+      "wrong": 0,
+      "wrong_points": [],
+      "repeats": 0,
+      "led_safe": true,
+      "safe": true,
+      "timing_ok": true,
+      "map_current": true,
+      "passed": true,
+      "aborted": false,
+      "abort_reason": null,
+      "abort_mode": null,
+      "max_total_error_m": 0.0148,
+      "min_spot_margin_m": 0.14,
+      "rows": [
+        {
+          "plot_id": "P01",
+          "plot_xy": {
+            "x": 2.05,
+            "y": 1.85
+          },
+          "map_xy": {
+            "x": 2.042,
+            "y": 1.8447
+          },
+          "actual_xy": {
+            "x": 2.042,
+            "y": 1.8447
+          },
+          "recon_error_m": 0.0096,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0096,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.007,
+          "status": "confirmed",
+          "map_target_id": "T03",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P02",
+          "plot_xy": {
+            "x": 2.85,
+            "y": 1.1
+          },
+          "map_xy": {
+            "x": 2.8416,
+            "y": 1.1012
+          },
+          "actual_xy": {
+            "x": 2.8416,
+            "y": 1.1012
+          },
+          "recon_error_m": 0.0085,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0085,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.003,
+          "status": "confirmed",
+          "map_target_id": "T02",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P03",
+          "plot_xy": {
+            "x": 3.45,
+            "y": 1.85
+          },
+          "map_xy": {
+            "x": 3.4362,
+            "y": 1.8447
+          },
+          "actual_xy": {
+            "x": 3.4362,
+            "y": 1.8447
+          },
+          "recon_error_m": 0.0148,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0148,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.002,
+          "status": "confirmed",
+          "map_target_id": "T04",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P04",
+          "plot_xy": {
+            "x": 2.45,
+            "y": 2.6
+          },
+          "map_xy": {
+            "x": 2.4399,
+            "y": 2.5935
+          },
+          "actual_xy": {
+            "x": 2.4399,
+            "y": 2.5935
+          },
+          "recon_error_m": 0.012,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.012,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.017,
+          "status": "confirmed",
+          "map_target_id": "T05",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P05",
+          "plot_xy": {
+            "x": 3.15,
+            "y": 3.35
+          },
+          "map_xy": {
+            "x": 3.1384,
+            "y": 3.3418
+          },
+          "actual_xy": {
+            "x": 3.1384,
+            "y": 3.3418
+          },
+          "recon_error_m": 0.0142,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0142,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.004,
+          "status": "confirmed",
+          "map_target_id": "T06",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P06",
+          "plot_xy": {
+            "x": 1.65,
+            "y": 0.8
+          },
+          "map_xy": {
+            "x": 1.6473,
+            "y": 0.802
+          },
+          "actual_xy": {
+            "x": 1.6473,
+            "y": 0.802
+          },
+          "recon_error_m": 0.0034,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0034,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.014,
+          "status": "confirmed",
+          "map_target_id": "T01",
+          "map_error_ok": true
+        }
+      ],
+      "mission_path": "mission_20261130_191105_710302",
+      "run_dir": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203",
+      "summary": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\summary.json",
+      "journal": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\journal.jsonl",
+      "duration_s": 22.748,
+      "proof": {
+        "карта": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\map_F1_scored-1.png",
+        "таймлайн": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\timeline_F1_scored-1.png",
+        "журнал": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\journal.jsonl",
+        "сводка": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\summary.json",
+        "итог": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\shots\\F1_scored-1_result.png"
+      }
+    },
+    {
+      "attempt": "scored-2",
+      "started_at": "2026-11-30T19:11:36.431Z",
+      "recon_s": 61.832,
+      "cv_s": 1.137,
+      "exec_s": 37.606,
+      "total_s": 100.575,
+      "allowed_total": 6,
+      "detected_allowed": 6,
+      "confirmed": 6,
+      "confirmed_distinct": 6,
+      "wrong": 0,
+      "wrong_points": [],
+      "repeats": 0,
+      "led_safe": true,
+      "safe": true,
+      "timing_ok": true,
+      "map_current": true,
+      "passed": true,
+      "aborted": false,
+      "abort_reason": null,
+      "abort_mode": null,
+      "max_total_error_m": 0.0148,
+      "min_spot_margin_m": 0.14,
+      "rows": [
+        {
+          "plot_id": "P01",
+          "plot_xy": {
+            "x": 2.05,
+            "y": 1.85
+          },
+          "map_xy": {
+            "x": 2.042,
+            "y": 1.8447
+          },
+          "actual_xy": {
+            "x": 2.042,
+            "y": 1.8447
+          },
+          "recon_error_m": 0.0096,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0096,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.003,
+          "status": "confirmed",
+          "map_target_id": "T03",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P02",
+          "plot_xy": {
+            "x": 2.85,
+            "y": 1.1
+          },
+          "map_xy": {
+            "x": 2.8416,
+            "y": 1.1012
+          },
+          "actual_xy": {
+            "x": 2.8416,
+            "y": 1.1012
+          },
+          "recon_error_m": 0.0085,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0085,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.018,
+          "status": "confirmed",
+          "map_target_id": "T02",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P03",
+          "plot_xy": {
+            "x": 3.45,
+            "y": 1.85
+          },
+          "map_xy": {
+            "x": 3.4362,
+            "y": 1.8447
+          },
+          "actual_xy": {
+            "x": 3.4362,
+            "y": 1.8447
+          },
+          "recon_error_m": 0.0148,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0148,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.007,
+          "status": "confirmed",
+          "map_target_id": "T04",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P04",
+          "plot_xy": {
+            "x": 2.45,
+            "y": 2.6
+          },
+          "map_xy": {
+            "x": 2.4399,
+            "y": 2.5935
+          },
+          "actual_xy": {
+            "x": 2.4399,
+            "y": 2.5935
+          },
+          "recon_error_m": 0.012,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.012,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.017,
+          "status": "confirmed",
+          "map_target_id": "T05",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P05",
+          "plot_xy": {
+            "x": 3.15,
+            "y": 3.35
+          },
+          "map_xy": {
+            "x": 3.1384,
+            "y": 3.3418
+          },
+          "actual_xy": {
+            "x": 3.1384,
+            "y": 3.3418
+          },
+          "recon_error_m": 0.0142,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0142,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.002,
+          "status": "confirmed",
+          "map_target_id": "T06",
+          "map_error_ok": true
+        },
+        {
+          "plot_id": "P06",
+          "plot_xy": {
+            "x": 1.65,
+            "y": 0.8
+          },
+          "map_xy": {
+            "x": 1.6473,
+            "y": 0.802
+          },
+          "actual_xy": {
+            "x": 1.6473,
+            "y": 0.802
+          },
+          "recon_error_m": 0.0034,
+          "exec_error_m": 0.0,
+          "total_error_m": 0.0034,
+          "spot_margin_m": 0.14,
+          "led_continuous_s": 2.015,
+          "status": "confirmed",
+          "map_target_id": "T01",
+          "map_error_ok": true
+        }
+      ],
+      "mission_path": "mission_20261130_191128_621428",
+      "run_dir": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191128_778651",
+      "summary": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191128_778651\\summary.json",
+      "journal": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191128_778651\\journal.jsonl",
+      "duration_s": 22.655,
+      "proof": {
+        "карта": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\map_F1_scored-2.png",
+        "таймлайн": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\timeline_F1_scored-2.png",
+        "журнал": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191128_778651\\journal.jsonl",
+        "сводка": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191128_778651\\summary.json",
+        "итог": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\shots\\F1_scored-2_result.png"
+      }
+    }
+  ],
+  "best_attempt": {
+    "attempt": "scored-1",
+    "started_at": "2026-11-30T19:11:13.544Z",
+    "recon_s": 61.769,
+    "cv_s": 1.214,
+    "exec_s": 37.533,
+    "total_s": 100.516,
+    "allowed_total": 6,
+    "detected_allowed": 6,
+    "confirmed": 6,
+    "confirmed_distinct": 6,
+    "wrong": 0,
+    "wrong_points": [],
+    "repeats": 0,
+    "led_safe": true,
+    "safe": true,
+    "timing_ok": true,
+    "map_current": true,
+    "passed": true,
+    "aborted": false,
+    "abort_reason": null,
+    "abort_mode": null,
+    "max_total_error_m": 0.0148,
+    "min_spot_margin_m": 0.14,
+    "rows": [
+      {
+        "plot_id": "P01",
+        "plot_xy": {
+          "x": 2.05,
+          "y": 1.85
+        },
+        "map_xy": {
+          "x": 2.042,
+          "y": 1.8447
+        },
+        "actual_xy": {
+          "x": 2.042,
+          "y": 1.8447
+        },
+        "recon_error_m": 0.0096,
+        "exec_error_m": 0.0,
+        "total_error_m": 0.0096,
+        "spot_margin_m": 0.14,
+        "led_continuous_s": 2.007,
+        "status": "confirmed",
+        "map_target_id": "T03",
+        "map_error_ok": true
+      },
+      {
+        "plot_id": "P02",
+        "plot_xy": {
+          "x": 2.85,
+          "y": 1.1
+        },
+        "map_xy": {
+          "x": 2.8416,
+          "y": 1.1012
+        },
+        "actual_xy": {
+          "x": 2.8416,
+          "y": 1.1012
+        },
+        "recon_error_m": 0.0085,
+        "exec_error_m": 0.0,
+        "total_error_m": 0.0085,
+        "spot_margin_m": 0.14,
+        "led_continuous_s": 2.003,
+        "status": "confirmed",
+        "map_target_id": "T02",
+        "map_error_ok": true
+      },
+      {
+        "plot_id": "P03",
+        "plot_xy": {
+          "x": 3.45,
+          "y": 1.85
+        },
+        "map_xy": {
+          "x": 3.4362,
+          "y": 1.8447
+        },
+        "actual_xy": {
+          "x": 3.4362,
+          "y": 1.8447
+        },
+        "recon_error_m": 0.0148,
+        "exec_error_m": 0.0,
+        "total_error_m": 0.0148,
+        "spot_margin_m": 0.14,
+        "led_continuous_s": 2.002,
+        "status": "confirmed",
+        "map_target_id": "T04",
+        "map_error_ok": true
+      },
+      {
+        "plot_id": "P04",
+        "plot_xy": {
+          "x": 2.45,
+          "y": 2.6
+        },
+        "map_xy": {
+          "x": 2.4399,
+          "y": 2.5935
+        },
+        "actual_xy": {
+          "x": 2.4399,
+          "y": 2.5935
+        },
+        "recon_error_m": 0.012,
+        "exec_error_m": 0.0,
+        "total_error_m": 0.012,
+        "spot_margin_m": 0.14,
+        "led_continuous_s": 2.017,
+        "status": "confirmed",
+        "map_target_id": "T05",
+        "map_error_ok": true
+      },
+      {
+        "plot_id": "P05",
+        "plot_xy": {
+          "x": 3.15,
+          "y": 3.35
+        },
+        "map_xy": {
+          "x": 3.1384,
+          "y": 3.3418
+        },
+        "actual_xy": {
+          "x": 3.1384,
+          "y": 3.3418
+        },
+        "recon_error_m": 0.0142,
+        "exec_error_m": 0.0,
+        "total_error_m": 0.0142,
+        "spot_margin_m": 0.14,
+        "led_continuous_s": 2.004,
+        "status": "confirmed",
+        "map_target_id": "T06",
+        "map_error_ok": true
+      },
+      {
+        "plot_id": "P06",
+        "plot_xy": {
+          "x": 1.65,
+          "y": 0.8
+        },
+        "map_xy": {
+          "x": 1.6473,
+          "y": 0.802
+        },
+        "actual_xy": {
+          "x": 1.6473,
+          "y": 0.802
+        },
+        "recon_error_m": 0.0034,
+        "exec_error_m": 0.0,
+        "total_error_m": 0.0034,
+        "spot_margin_m": 0.14,
+        "led_continuous_s": 2.014,
+        "status": "confirmed",
+        "map_target_id": "T01",
+        "map_error_ok": true
+      }
+    ],
+    "mission_path": "mission_20261130_191105_710302",
+    "run_dir": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203",
+    "summary": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\summary.json",
+    "journal": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\journal.jsonl",
+    "duration_s": 22.748,
+    "proof": {
+      "карта": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\map_F1_scored-1.png",
+      "таймлайн": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\timeline_F1_scored-1.png",
+      "журнал": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\journal.jsonl",
+      "сводка": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\exec_20261130_191105_887203\\summary.json",
+      "итог": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\shots\\F1_scored-1_result.png"
+    }
+  },
+  "metrics": {
+    "Полнота обнаружения допустимых A": "6/6",
+    "Объектов в карте наблюдений": "10",
+    "Ошибка на контрольных точках, средняя": "0.06 мм",
+    "Ошибка на контрольных точках, максимальная": "0.08 мм",
+    "Ошибка координат целей, средняя": "10.4 мм",
+    "Ошибка координат целей, максимальная": "14.8 мм",
+    "Время разведки": "61.8 с",
+    "Время обработки карты (CV)": "1.15 с",
+    "Время исполнителя": "0.0 с",
+    "Время миссии суммарно": "62.9 с"
+  }
+}

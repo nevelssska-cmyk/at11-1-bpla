@@ -1,0 +1,9 @@
+{"t_wall": "2026-11-30T19:12:04.973Z", "event": "mission_loaded", "mission_id": "f5_mission_20261130_191204_699104", "mission_path": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_191026_781467\\f5_mission.json", "targets": 1, "route_points": 3, "local_frame": "L_exec", "start_f": {"x": 3.0, "y": 2.0}, "budget_s": null, "reserve_s": 20.0, "uncertain_actions": ["f5_mission_20261130_191204_699104-T01"]}
+{"t_wall": "2026-11-30T19:12:04.978Z", "event": "waypoint", "t_s": 0.05, "index": 0, "x": 3.0, "y": 2.0}
+{"t_wall": "2026-11-30T19:12:04.990Z", "event": "waypoint", "t_s": 3.2, "index": 1, "x": 2.2, "y": 3.0}
+{"t_wall": "2026-11-30T19:12:04.992Z", "event": "action_blocked", "target_id": "T01", "action_id": "f5_mission_20261130_191204_699104-T01", "reason": "uncertain_pending_verification", "previous_status": "uncertain", "position_age_s": 0.0}
+{"t_wall": "2026-11-30T19:12:04.997Z", "event": "action_blocked", "target_id": "T01", "action_id": "f5_mission_20261130_191204_699104-T01", "reason": "uncertain_pending_verification", "distance_m": 0.0, "t_s": 4.2, "position_age_s": 0.0}
+{"t_wall": "2026-11-30T19:12:05.008Z", "event": "waypoint", "t_s": 7.35, "index": 2, "x": 3.0, "y": 2.0}
+{"t_wall": "2026-11-30T19:12:05.010Z", "event": "waypoint", "t_s": 7.4, "index": 3, "x": 3.0, "y": 2.0}
+{"t_wall": "2026-11-30T19:12:05.011Z", "event": "landing_started", "t_s": 7.4, "x": 3.0, "y": 2.0}
+{"t_wall": "2026-11-30T19:12:05.021Z", "event": "mission_done", "t_s": 9.95, "actions": 1}

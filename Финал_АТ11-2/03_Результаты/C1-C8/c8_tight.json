@@ -1,0 +1,50 @@
+{
+  "mission_id": "c8_tight_20261130_191309_062147",
+  "coordinate_frame": "F",
+  "units": "m",
+  "created_at": "2026-11-30T19:13:09.062Z",
+  "valid_until": "2026-11-30T19:23:09.062Z",
+  "calibration_version": "calib_bench",
+  "targets": [
+    {
+      "target_id": "T01",
+      "action_id": "c8_tight_20261130_191309_062147-T01",
+      "klass": "A",
+      "point": {
+        "x": 4.2,
+        "y": 0.7
+      },
+      "position_error_m": 0.07,
+      "priority": 1
+    }
+  ],
+  "forbidden": [
+    {
+      "zone_id": "NFZ-1",
+      "vertices": [
+        {
+          "x": 4.6,
+          "y": 1.5
+        },
+        {
+          "x": 5.9,
+          "y": 1.2
+        },
+        {
+          "x": 5.9,
+          "y": 3.8
+        },
+        {
+          "x": 4.6,
+          "y": 3.4
+        }
+      ]
+    }
+  ],
+  "rejected": [],
+  "note": "acceptance bench mission",
+  "budget_s": 25.0,
+  "partial": false,
+  "skipped": [],
+  "checksum": "a7505f8330e5ff36c92d288c384d8ea88c9f2df081d5eee57ad64f101761dd3a"
+}

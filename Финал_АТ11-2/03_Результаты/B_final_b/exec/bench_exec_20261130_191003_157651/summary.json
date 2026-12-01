@@ -1,0 +1,43 @@
+{
+  "run_id": "bench_exec_20261130_191003_157651",
+  "mission_id": "f4_expired_20261130_191002_859930",
+  "mission_path": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_190823_211013\\f4_case3.json",
+  "started_at": "2026-11-30T19:10:03.256Z",
+  "ended_at": "2026-11-30T19:10:03.273Z",
+  "t_end_s": 0.0,
+  "status": "failed",
+  "error": "миссия не прошла проверку: map_expired",
+  "aborted": false,
+  "crashed": false,
+  "abort_reason": null,
+  "abort_mode": null,
+  "abort_point": null,
+  "budget_s": null,
+  "reserve_s": 0.0,
+  "localization_age_max_s": 0.0,
+  "link_lost_at_s": null,
+  "link_hold_s": null,
+  "led_interruptions": [],
+  "uncertain_actions": [],
+  "status_counts": {},
+  "validation_errors": [
+    "map_expired"
+  ],
+  "local_frame": "L_exec",
+  "start_f": {
+    "x": 3.0,
+    "y": 2.0
+  },
+  "local_frame_origin_f": {
+    "x": 3.0,
+    "y": 2.0
+  },
+  "final_position_f": {
+    "x": 3.0,
+    "y": 2.0
+  },
+  "final_alt_m": 1.2,
+  "route": [],
+  "actions": [],
+  "journal": "C:\\Users\\nevel\\OneDrive\\Desktop\\bpla-task2\\runs\\tests\\final_20261130_190823_211013\\exec\\bench_exec_20261130_191003_157651\\journal.jsonl"
+}

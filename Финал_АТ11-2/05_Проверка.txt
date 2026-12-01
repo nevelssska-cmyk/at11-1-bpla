@@ -1,0 +1,35 @@
+Проверка финального пакета
+=========================
+
+Из папки 04_Код, в свежем окружении:
+
+    python -m venv .venv
+    .\.venv\Scripts\pip install -r requirements.txt
+
+1. Самопроверка приложения
+
+    .\.venv\Scripts\python app.py --selftest
+    ожидается: последняя строка "selftest: OK"
+
+2. Быстрые тесты
+
+    .\.venv\Scripts\python -m pytest tests -q
+    ожидается: "41 passed"
+
+3. Базовый профиль Task 2
+
+    .\.venv\Scripts\python app.py --tests
+    ожидается: "итог: 8/8 PASS"
+
+4. Финальный профиль Ф1–Ф6 на фиксированной раскладке
+
+    .\.venv\Scripts\python app.py --final --layout data\layouts\final_a.json
+    ожидается: "итог: 6/6 PASS", протокол в runs\tests\final_<id>\
+
+5. Один сценарий (быстрая проверка)
+
+    .\.venv\Scripts\python app.py --final --only F4 --layout data\layouts\final_a.json
+    ожидается: "1/1 PASS"
+
+Версии: см. requirements.txt (ursina 8.3.0, panda3d 1.10.16, numpy 2.5.5,
+opencv-python 5.0.0.93, pytest 9.2.0).

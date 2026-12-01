@@ -1,0 +1,8 @@
+{
+  "f6_link_20261130_191006_363103-T01": {
+    "status": "uncertain",
+    "updated_at": "2026-11-30T19:10:07.740850+00:00",
+    "reason": "control_link_lost",
+    "target_id": "T01"
+  }
+}

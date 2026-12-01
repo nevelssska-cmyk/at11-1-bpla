@@ -1,0 +1,138 @@
+{
+  "mission_20261130_191248_096830-T04": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:49.691918+00:00",
+    "target_id": "T04",
+    "point": {
+      "x": 4.1818,
+      "y": 2.1935
+    },
+    "at": "2026-11-30T19:12:49.691Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 4.1818,
+      "y": 2.1935
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191248_096830-T02": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:51.044885+00:00",
+    "target_id": "T02",
+    "point": {
+      "x": 3.9864,
+      "y": 0.7026
+    },
+    "at": "2026-11-30T19:12:51.044Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 3.9864,
+      "y": 0.7026
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191248_096830-T03": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:52.244672+00:00",
+    "target_id": "T03",
+    "point": {
+      "x": 2.99,
+      "y": 1.4005
+    },
+    "at": "2026-11-30T19:12:52.244Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 2.99,
+      "y": 1.4005
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191248_096830-T01": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:53.395444+00:00",
+    "target_id": "T01",
+    "point": {
+      "x": 2.0942,
+      "y": 0.7027
+    },
+    "at": "2026-11-30T19:12:53.395Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 2.0942,
+      "y": 0.7027
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191248_096830-T05": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:54.809758+00:00",
+    "target_id": "T05",
+    "point": {
+      "x": 1.595,
+      "y": 2.2942
+    },
+    "at": "2026-11-30T19:12:54.809Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 1.595,
+      "y": 2.2942
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191248_096830-T06": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:56.051436+00:00",
+    "target_id": "T06",
+    "point": {
+      "x": 2.5909,
+      "y": 3.1915
+    },
+    "at": "2026-11-30T19:12:56.051Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 2.5909,
+      "y": 3.1915
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "bench_mission_20261130_191258_735254-T01": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:12:59.712847+00:00",
+    "target_id": "T01",
+    "point": {
+      "x": 3.6,
+      "y": 2.2
+    },
+    "at": "2026-11-30T19:12:59.712Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 3.6,
+      "y": 2.2
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "c6_nav_20261130_191304_894962-T01": {
+    "status": "uncertain",
+    "updated_at": "2026-11-30T19:13:05.657871+00:00",
+    "reason": "stale_localization",
+    "target_id": "T01"
+  },
+  "c6_link_20261130_191306_166695-T01": {
+    "status": "uncertain",
+    "updated_at": "2026-11-30T19:13:07.067371+00:00",
+    "reason": "control_link_lost",
+    "target_id": "T01"
+  },
+  "c8_tight_20261130_191309_062147-T01": {
+    "status": "aborted",
+    "updated_at": "2026-11-30T19:13:10.160402+00:00",
+    "reason": "budget_exhausted_with_reserve"
+  }
+}

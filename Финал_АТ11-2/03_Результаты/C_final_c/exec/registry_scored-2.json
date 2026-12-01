@@ -1,0 +1,104 @@
+{
+  "mission_20261130_191128_621428-T04": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:11:29.727386+00:00",
+    "target_id": "T04",
+    "point": {
+      "x": 3.4362,
+      "y": 1.8447
+    },
+    "at": "2026-11-30T19:11:29.727Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 3.4362,
+      "y": 1.8447
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191128_621428-T02": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:11:30.789518+00:00",
+    "target_id": "T02",
+    "point": {
+      "x": 2.8416,
+      "y": 1.1012
+    },
+    "at": "2026-11-30T19:11:30.789Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 2.8416,
+      "y": 1.1012
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191128_621428-T01": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:11:31.994930+00:00",
+    "target_id": "T01",
+    "point": {
+      "x": 1.6473,
+      "y": 0.802
+    },
+    "at": "2026-11-30T19:11:31.994Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 1.6473,
+      "y": 0.802
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191128_621428-T03": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:11:33.139344+00:00",
+    "target_id": "T03",
+    "point": {
+      "x": 2.042,
+      "y": 1.8447
+    },
+    "at": "2026-11-30T19:11:33.139Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 2.042,
+      "y": 1.8447
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191128_621428-T05": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:11:34.146713+00:00",
+    "target_id": "T05",
+    "point": {
+      "x": 2.4399,
+      "y": 2.5935
+    },
+    "at": "2026-11-30T19:11:34.146Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 2.4399,
+      "y": 2.5935
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  },
+  "mission_20261130_191128_621428-T06": {
+    "status": "confirmed",
+    "updated_at": "2026-11-30T19:11:35.248499+00:00",
+    "target_id": "T06",
+    "point": {
+      "x": 3.1384,
+      "y": 3.3418
+    },
+    "at": "2026-11-30T19:11:35.248Z",
+    "position_error_m": 0.07,
+    "actual_field": {
+      "x": 3.1384,
+      "y": 3.3418
+    },
+    "max_distance_m": 0.0,
+    "spot_margin_m": 0.14
+  }
+}
