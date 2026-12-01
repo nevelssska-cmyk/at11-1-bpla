@@ -86,6 +86,23 @@ class Application:
         self.bench = BenchOverlay(self, profile=profile, attempt=attempt,
                                   layout=layout)
 
+    def toggle_bench_profile(self) -> None:
+        """F10: switch the open F9 overlay between C1-C8 and the final profile.
+
+        The current field is kept: the final profile runs where it stands and
+        never resets the layout.  A closed or running overlay is left alone so
+        a stray key cannot replace the live results.
+        """
+        bench = self.bench
+        if not bench.visible or bench.running:
+            return
+        layout = bench.layout
+        if bench.profile == "C":
+            self.set_bench_profile("F", layout=layout)
+        else:
+            self.set_bench_profile("C")
+        self.bench.open()
+
     # ------------------------------------------------------------------ #
     def _build_top_bar(self) -> None:
         self.add_top = ui.panel(position=(0.0, 0.455), scale=(1.72, 0.06),
@@ -271,6 +288,9 @@ class Application:
     def input(self, key: str) -> None:
         if key == "f9":
             self.bench.toggle()
+            return
+        if key == "f10":
+            self.toggle_bench_profile()
             return
         if key == "f1":
             self.set_mode("free")

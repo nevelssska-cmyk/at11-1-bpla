@@ -1,4 +1,7 @@
-"""In-app acceptance bench (F9): C1-C8, live field view, protocol artifacts.
+"""In-app acceptance bench (F9): C1-C8 and the final profile Ф1-Ф6.
+
+F10 switches an open overlay between the two profiles; the C rows are the
+Task 2 acceptance scenarios, the F rows are the in-person final profile.
 
 The bench is deliberately *not* a fourth mode: it is a service overlay that
 runs the same three-mode application through the scenarios of task B.  The
@@ -123,7 +126,7 @@ class BenchOverlay:
             row_y -= 0.060
 
         add(ui.label(
-            None, "F9 — закрыть · протокол в runs/tests/\nсценарии идут на реальном поле",
+            None, "F9 — закрыть · F10 — профиль C/Ф\nпротокол в runs/tests/",
             (-0.855, -0.398), scale=0.36, tint=ui.MUTED, max_width=0.28))
 
         # top banner: what is running now
