@@ -97,6 +97,17 @@ class Drone:
     def stop(self) -> None:
         self.set_manual(0.0, 0.0, 0.0)
 
+    def set_led(self, on: bool) -> None:
+        """Payload indicator seam.
+
+        The executor talks to ``drone.set_led`` only.  In the simulator the
+        call is mirrored on the Ursina rig; the real adapter maps it to the
+        flight controller LED.  Keeping the method on the drone (instead of
+        reaching into ``drone.rig``) is what lets both back-ends share the
+        mission code unchanged.
+        """
+        self.rig.set_led(on)
+
     def goto(self, x: float, y: float, alt: float = ALT_NOMINAL,
              landing: bool = False) -> None:
         self.target = (x, y)

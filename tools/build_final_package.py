@@ -28,6 +28,7 @@ DOCUMENTS = [
     "10_scheme_template.md",
     "06_test_protocol.md",
     "07_technical_note.md",
+    "REAL_DEMO.md",
     "Протокол_финальных_испытаний_Ф1-Ф6_АТ11-2.docx",
     "Лист_заказчика_АТ11-2.docx",
     "Схема_координаты_и_бюджет_АТ11-2.docx",
@@ -51,8 +52,8 @@ RUNS = [
      "Базовый профиль Task 2: все восемь сценариев PASS"),
 ]
 
-CODE_DIRS = ("sim", "shared", "cv", "tests")
-CODE_FILES = ("app.py", "requirements.txt")
+CODE_DIRS = ("sim", "shared", "cv", "tests", "real", "onboard")
+CODE_FILES = ("app.py", "run_real.py", "requirements.txt")
 TOOLS = ("tools/build_final_package.py",)
 
 CODE_GITIGNORE = """\
@@ -66,9 +67,14 @@ __pycache__/
 
 
 def ignore_generated(directory: str, names: list[str]) -> set[str]:
-    return {name for name in names
-            if name in {"__pycache__", ".pytest_cache"}
-            or name.endswith(".pyc")}
+    ignored = {name for name in names
+               if name in {"__pycache__", ".pytest_cache"}
+               or name.endswith(".pyc")}
+    # ``data/layout.json`` is rewritten by every simulator run; copying it would
+    # make the package differ from itself on each rebuild for no reason.
+    if Path(directory).resolve() == (ROOT / "data").resolve():
+        ignored.add("layout.json")
+    return ignored
 
 
 def clear_readonly(path: Path) -> None:
@@ -131,10 +137,10 @@ def readme() -> str:
 
 | Папка | Что внутри |
 |---|---|
-| `01_Документы/` | протокол Ф1–Ф6, лист заказчика, схема, протокол части Б, техническая записка (md + docx) |
+| `01_Документы/` | протокол Ф1–Ф6, лист заказчика, схема, протокол части Б, техническая записка, руководство по реальному борту (md + docx) |
 | `02_Раскладки/` | `final_a/b/c.json`, `experiment_33.json` — фикстуры равной сложности |
 | `03_Результаты/` | полные прогоны A/B/C, пара эксперимента 3.3 и базовый C1–C8 |
-| `04_Код/` | `app.py`, `sim/`, `shared/`, `cv/`, `tests/`, `data/`, `requirements.txt` |
+| `04_Код/` | `app.py`, `run_real.py`, `sim/`, `shared/`, `cv/`, `tests/`, `real/`, `onboard/`, `data/`, `requirements.txt` |
 | `05_Проверка.txt` | команды проверки и ожидаемый вывод |
 
 ## Быстрый запуск
@@ -152,11 +158,29 @@ python -m venv .venv
 Без окна:
 
 ```powershell
-.\\.venv\\Scripts\\python -m pytest tests -q          # 41 passed
+.\\.venv\\Scripts\\python -m pytest tests -q          # 62 passed
 .\\.venv\\Scripts\\python app.py --selftest           # selftest: OK
 .\\.venv\\Scripts\\python app.py --tests              # C1–C8, 8/8 PASS
 .\\.venv\\Scripts\\python app.py --final              # Ф1–Ф6, 6/6 PASS
 ```
+
+## Реальный борт
+
+Конвейер умеет летать на Geoscan Pioneer Mini 2: слой `real/` подменяет только
+дрон и захват кадра, миссия исполняется тем же кодом. Нужны отдельное
+окружение Python 3.12 (SDK не ставится в 3.13) и бортовой сторож.
+
+```powershell
+.venv312/Scripts/python run_real.py preflight
+.venv312/Scripts/python run_real.py align --point 0.95 1.70 --heading 0
+.venv312/Scripts/python run_real.py drift
+.venv312/Scripts/python run_real.py demo --watchdog 10.42.0.1
+```
+
+Порядок, калибровка камеры, эксперимент с дрейфом OPT, проверка failsafe и
+ограничения — в `01_Документы/REAL_DEMO.md`. Реальных полётов на момент
+сборки пакета не выполнялось: лётных чисел в отчёте нет, и они не подменяют
+числа симулятора.
 
 ## Результаты
 
@@ -171,8 +195,9 @@ python -m venv .venv
 
 ## Границы
 
-* Все числа получены на **симуляторе**; реальный борт, канал связи и камера не
-  проверялись.
+* Все числа Ф1–Ф6 получены на **симуляторе**. Для реального борта есть
+  адаптер, калибровка, привязка и сторож, но лётных чисел в пакете нет:
+  реальный борт, канал связи и камера ещё не проверялись в полёте.
 * «Операция» — светодиод на 2 секунды; реальных пестицидов, жидкостей и
   сыпучих материалов прототип не содержит.
 * Классы A/B/U — распознавание **метки участка**, а не диагноз растения.
@@ -233,7 +258,7 @@ def check_file() -> str:
 2. Быстрые тесты
 
     .\\.venv\\Scripts\\python -m pytest tests -q
-    ожидается: "41 passed"
+    ожидается: "62 passed"
 
 3. Базовый профиль Task 2
 

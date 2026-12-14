@@ -98,7 +98,9 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
     calib_img = _image(run_dir, calib_meta)
     _progress(progress, "калибровка кадра", 0.10)
     try:
-        calibration: Calibration = calibrate(calib_img, calib_meta["pose"])
+        calibration: Calibration = calibrate(
+            calib_img, calib_meta["pose"],
+            f_px=(calib_meta.get("camera") or {}).get("f_px"))
     except CalibrationError as exc:
         raise PipelineError(str(exc)) from exc
     calib_version = f"calib_{run_id}"

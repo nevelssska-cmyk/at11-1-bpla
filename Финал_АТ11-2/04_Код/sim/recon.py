@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from shared.contracts import file_sha256, iso, new_id, utc_now, write_json
 from shared.frames import LocalFrame
@@ -17,8 +18,10 @@ from shared.world import (
     ALT_MAX, ALT_MIN, ALT_NOMINAL, CALIB_MARKERS, CHECK_MARKERS, FIELD_H, FIELD_W,
     HFOV, HOME, IMG_H, IMG_W, RECON_LIMIT_SECONDS, SPEED_LIMIT,
 )
-from sim.capture import FrameGrabber
-from sim.drone import Drone
+
+if TYPE_CHECKING:  # the simulator capture/model need Ursina; a real flight does not
+    from sim.capture import FrameGrabber
+    from sim.drone import Drone
 
 # The survey grid is defined in the field frame as a design input.  The
 # controller receives the same points converted to L_recon and never uses F.
@@ -43,10 +46,14 @@ class ReconRun:
     def __init__(self, drone: Drone, grabber: FrameGrabber, run_dir: str | Path,
                  frame: LocalFrame | None = None,
                  set_calibration=None, *, start: tuple[float, float] = HOME,
-                 executor_start: tuple[float, float] = HOME):
+                 executor_start: tuple[float, float] = HOME,
+                 camera_info: dict | None = None):
         self.drone = drone
         self.grabber = grabber
         self.frame = frame or LocalFrame.from_spec("L_recon")
+        # A real camera reports its measured intrinsics here; ``None`` keeps the
+        # simulator's nominal nadir model.
+        self.camera_info = dict(camera_info or {})
         self.start = start
         self.home_l = self.frame.to_local(*start)
         self.executor_start = executor_start
@@ -121,12 +128,18 @@ class ReconRun:
             "pose_frame": self.frame.name,
             "pose": {"x": round(pose_l[0], 4), "y": round(pose_l[1], 4),
                      "alt": round(self.drone.alt, 4), "yaw": round(pose_l[2], 4)},
-            "camera": {"hfov_deg": HFOV, "width": IMG_W, "height": IMG_H,
-                       "mount": "nadir, fixed, no gimbal"},
+            "camera": self._camera_meta(),
             "calib_id": f"calib_{self.run_id}",
             "captured_at": iso(),
         }
         self._waiting_capture = True
+
+    def _camera_meta(self) -> dict:
+        """Per-frame camera descriptor, nominal unless a real camera is used."""
+        info = {"hfov_deg": HFOV, "width": IMG_W, "height": IMG_H,
+                "mount": "nadir, fixed, no gimbal"}
+        info.update(self.camera_info)
+        return info
 
     def _finish_capture(self) -> None:
         if self.grabber.error:
@@ -249,5 +262,21 @@ class ReconRun:
         self.done = True
         self.error = self.error or "отменено пользователем"
         self.phase = "failed"
+        self.ended_at = utc_now()
+        self._write_run(failed=True)
+
+    def abort(self, reason: str) -> None:
+        """Stop for a safety reason and leave a truthful failed run record.
+
+        Used by the real-drone supervisor: a stale fix or a lost link is not
+        an operator cancellation, and the report must say so.
+        """
+        if self.done:
+            return
+        self.grabber.cancel()
+        self.set_calibration(False)
+        self.error = reason
+        self.phase = "failed"
+        self.done = True
         self.ended_at = utc_now()
         self._write_run(failed=True)

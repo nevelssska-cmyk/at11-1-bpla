@@ -14,7 +14,7 @@
 2. Быстрые тесты
 
     .\.venv\Scripts\python -m pytest tests -q
-    ожидается: "41 passed"
+    ожидается: "62 passed"
 
 3. Базовый профиль Task 2
 

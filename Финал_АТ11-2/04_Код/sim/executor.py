@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from cv.planner import plan, safe_leg
 from cv.validator import operation_gate, validate_mission
@@ -33,7 +34,9 @@ from shared.world import (
     TARGET_RADIUS, distance_to_polygon, expand_polygon, point_in_poly,
     segment_intersects_polygon,
 )
-from sim.drone import Drone
+
+if TYPE_CHECKING:  # the simulator model needs Ursina; a real flight does not
+    from sim.drone import Drone
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = PROJECT_ROOT / "state" / "action_registry.json"
@@ -78,12 +81,13 @@ class ExecutorRun:
                  journal: Journal | None = None,
                  faults: dict | None = None,
                  known_calibrations: set[str] | None = None, *,
-                 start: tuple[float, float] = HOME):
+                 start: tuple[float, float] = HOME,
+                 navigation_source=None):
         self.drone = drone
         # Power-on interlock: the payload channel is forced off before the
         # mission file is even read.  A rejected file must not leave a
         # previously lit indicator on.
-        self.drone.rig.set_led(False)
+        self.drone.set_led(False)
         self.mission_path = Path(mission_path)
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -96,6 +100,9 @@ class ExecutorRun:
         # Fault injection for the acceptance bench (task B, C6).  Values are
         # mission seconds after which the corresponding subsystem "fails".
         self.faults = dict(faults or {})
+        # A real flight reports navigation age and link health directly; the
+        # simulated faults are then not consulted at all.
+        self.navigation_source = navigation_source
         self.known_calibrations = (known_calibrations
                                    if known_calibrations is not None
                                    else known_calibration_versions())
@@ -214,7 +221,7 @@ class ExecutorRun:
 
     def _fail(self, message: str) -> None:
         """Mission file rejected before or instead of flight (no take-off)."""
-        self.drone.rig.set_led(False)
+        self.drone.set_led(False)
         self.error = message
         self.failed = True
         self.done = True
@@ -245,6 +252,9 @@ class ExecutorRun:
 
     def _update_navigation(self) -> None:
         """Simulated navigation solution and control link (task C6 / Ф6)."""
+        if self.navigation_source is not None:
+            self._update_navigation_live()
+            return
         lost_after = self.faults.get("localization_lost_after")
         # Latch an injected loss: once the fix is lost during the operation it
         # must stay lost.  Without this the 2 s link hold would look "fresh"
@@ -275,6 +285,41 @@ class ExecutorRun:
             self.journal.log("link_lost", t_s=round(self.t, 3),
                              reason="injected_control_link_failure")
 
+    def _update_navigation_live(self) -> None:
+        """Feed the real fix age and link state into the same safety policy.
+
+        ``navigation_source`` returns the age of the newest navigation sample
+        and whether the control link is alive.  The age is authoritative: a
+        frozen telemetry thread reports a growing age every step, so the
+        executor sees the fix go stale at once, not one step at a time.
+        Recovery is allowed: the mission may continue if the fix comes back
+        before anything was aborted.
+        """
+        age_s, link_ok = self.navigation_source()
+        age_s = max(0.0, float(age_s))
+        self.last_fix_t = self.t - age_s
+        self.localization_age_s = age_s
+        if (age_s > LOCALIZATION_TIMEOUT_S
+                and self.localization_lost_at is None):
+            self.localization_lost_at = self.t
+            self.journal.log("localization_lost", t_s=round(self.t, 3),
+                             reason="live_navigation_fix_stale",
+                             age_s=round(age_s, 3))
+        self.localization_age_max = max(self.localization_age_max,
+                                        self.localization_age_s)
+
+        if link_ok:
+            if not self.link_alive:
+                self.journal.log("link_restored", t_s=round(self.t, 3))
+            self.link_alive = True
+            self.link_lost_at = None
+            self.link_hold_started = False
+        elif self.link_alive:
+            self.link_alive = False
+            self.link_lost_at = self.t
+            self.journal.log("link_lost", t_s=round(self.t, 3),
+                             reason="live_control_link_lost")
+
     def _handle_link_loss(self, dt: float) -> bool:
         """Ф6: no blind return; hold two seconds and land in place.
 
@@ -294,7 +339,7 @@ class ExecutorRun:
         if held < LINK_HOLD_SECONDS:
             if not self.link_hold_started:
                 self.link_hold_started = True
-                self.drone.rig.set_led(False)
+                self.drone.set_led(False)
                 if self.phase == "led":
                     self.led_interruptions.append(
                         {"reason": "control_link_lost",
@@ -308,7 +353,7 @@ class ExecutorRun:
                                  hold_s=LINK_HOLD_SECONDS,
                                  position_age_s=round(self.localization_age_s, 3))
             # Hover in place at the current altitude; keep the payload off.
-            self.drone.rig.set_led(False)
+            self.drone.set_led(False)
             self.drone.goto(self.drone.x, self.drone.y, ALT_NOMINAL)
             self.drone.update(dt)
             return True
@@ -452,7 +497,7 @@ class ExecutorRun:
             else:
                 self.abort_waypoints = path[1:]
         self.abort_mode = mode
-        self.drone.rig.set_led(False)
+        self.drone.set_led(False)
         self.led_time = 0.0
         action = self.current_action
         if action is not None:
@@ -609,7 +654,7 @@ class ExecutorRun:
         if self.phase == "led":
             ok, reason = self._led_guard()
             if not ok:
-                self.drone.rig.set_led(False)
+                self.drone.set_led(False)
                 self.led_interruptions.append({"reason": reason,
                                                "t_s": round(self.t, 3)})
                 self.journal.log("led_interrupted", reason=reason,
@@ -642,7 +687,7 @@ class ExecutorRun:
             # registry entry UNCERTAIN because it was marked at LED start.
             crash_after = self.faults.get("crash_after_led_on")
             if crash_after is not None and self.led_time >= float(crash_after):
-                self.drone.rig.set_led(False)
+                self.drone.set_led(False)
                 self.crashed = True
                 self.phase = "crashed"
                 self.done = True
@@ -656,7 +701,7 @@ class ExecutorRun:
                 return
             self.drone.update(dt)
             if self.led_time >= OPERATION_SECONDS:
-                self.drone.rig.set_led(False)
+                self.drone.set_led(False)
                 self._complete_action()
             return
 
@@ -722,7 +767,7 @@ class ExecutorRun:
             self.led_min_margin = (TARGET_RADIUS - d
                                    - float(target.get("position_error_m", 0.0))
                                    - IMPACT_RADIUS)
-            self.drone.rig.set_led(True)
+            self.drone.set_led(True)
             # The registry entry becomes "uncertain" for the duration of the
             # operation: a crash right now must not lead to a repeat.
             self.registry.mark(target["action_id"], "uncertain",
@@ -824,12 +869,12 @@ class ExecutorRun:
         }
         write_json(self.run_dir / "summary.json", summary)
 
-    def cancel(self) -> None:
+    def cancel(self, reason: str = "cancelled_by_operator") -> None:
         if self.done:
             return
         self.journal.log("operator_intervention", action="cancel",
                          t_s=round(self.t, 3))
-        self._abort("cancelled_by_operator", "land")
+        self._abort(reason, "land")
         self._finish_abort()
 
 

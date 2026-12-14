@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import colorsys
+
 import cv2
 import numpy as np
 
@@ -74,12 +76,64 @@ def centroid(frame: np.ndarray, bgr: tuple[int, int, int], tol: int = 45):
     return float(cents[i][0]), float(cents[i][1])
 
 
+def centroid_hsv(frame: np.ndarray, colors: dict[str, tuple[int, int, int]],
+                 hue_tol_deg: float = 12.0, min_sat: int = 90,
+                 min_val: int = 70, min_area: int = 25
+                 ) -> dict[str, tuple[float, float]]:
+    """Hue-based fallback for printed markers under real light.
+
+    ``colors`` maps a marker name to its nominal RGB.  The OpenCV hue channel is
+    degrees/2, so the tolerance is halved as well.  A hue window that crosses 0°
+    is split into two ranges instead of silently matching nothing.
+    """
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    out: dict[str, tuple[float, float]] = {}
+    for name, rgb in colors.items():
+        # colorsys returns hue in 0..1; OpenCV stores it as 0..179, i.e. degrees
+        # divided by two, so the product *180 is already in OpenCV units.
+        h = colorsys.rgb_to_hsv(*[c / 255.0 for c in rgb])[0] * 180.0
+        tol = hue_tol_deg / 2.0
+        lo, hi = h - tol, h + tol
+        if lo < 0:
+            mask = (cv2.inRange(hsv, (0, min_sat, min_val), (int(hi), 255, 255))
+                    | cv2.inRange(hsv, (int(180 + lo), min_sat, min_val), (179, 255, 255)))
+        elif hi > 179:
+            mask = (cv2.inRange(hsv, (int(lo), min_sat, min_val), (179, 255, 255))
+                    | cv2.inRange(hsv, (0, min_sat, min_val), (int(hi - 180), 255, 255)))
+        else:
+            mask = cv2.inRange(hsv, (int(lo), min_sat, min_val), (int(hi), 255, 255))
+        n, _, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
+        best = None
+        for i in range(1, n):
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            if area < min_area:
+                continue
+            if best is None or area > best[0]:
+                best = (area, cents[i])
+        if best is not None:
+            out[name] = (float(best[1][0]), float(best[1][1]))
+    return out
+
+
 def detect_markers(frame: np.ndarray) -> dict[str, tuple[float, float]]:
+    """Find the calibration squares.
+
+    The simulator renders the nominal RGB exactly, so a tight BGR match is the
+    first choice.  A printed marker under real light never matches that closely
+    (white balance, shading, JPEG), so any marker that the exact match misses is
+    retried with a hue window and a saturation floor.  Hue is used instead of
+    RGB distance because it survives brightness changes; the saturation floor
+    keeps the warm-white card stock out of the mask.
+    """
     found = {}
-    for name, (_, _, rgb) in {**CALIB_MARKERS, **CHECK_MARKERS}.items():
+    wanted = {**CALIB_MARKERS, **CHECK_MARKERS}
+    for name, (_, _, rgb) in wanted.items():
         c = centroid(frame, _bgr(rgb))
         if c is not None:
             found[name] = c
+    missing = [n for n in wanted if n not in found]
+    if missing:
+        found.update(centroid_hsv(frame, {n: wanted[n][2] for n in missing}))
     return found
 
 
@@ -108,12 +162,16 @@ class Calibration:
         }
 
 
-def calibrate(frame: np.ndarray, pose_local: dict) -> Calibration:
+def calibrate(frame: np.ndarray, pose_local: dict,
+              f_px: float | None = None) -> Calibration:
     """Fit L -> F and pixel -> F from the calibration frame.
 
-    ``pose_local`` is the camera pose in the local navigation frame.
+    ``pose_local`` is the camera pose in the local navigation frame.  ``f_px``
+    overrides the nominal focal length: a real camera must use the value from
+    its intrinsic calibration, otherwise every pixel-to-metre conversion is
+    scaled by the ratio of the real and nominal fields of view.
     """
-    f_px = camera_f_px()
+    f_px = float(f_px) if f_px else camera_f_px()
     found = detect_markers(frame)
     missing = [k for k in CALIB_MARKERS if k not in found]
     if missing:

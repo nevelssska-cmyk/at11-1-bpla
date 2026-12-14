@@ -53,6 +53,30 @@ python -m venv .venv
 .\.venv\Scripts\python sim\demo.py --shot spike\out\demo.png
 ```
 
+## Реальный борт
+
+Тот же конвейер летает на Geoscan Pioneer Mini 2: слой `real/` подменяет только
+дрон и захват кадра. Нужны отдельное окружение Python 3.12 (SDK не ставится в
+3.13) и бортовой сторож; порядок, калибровка, дрейф OPT и проверка failsafe —
+в `docs/REAL_DEMO.md`.
+
+```powershell
+py -3.12 -m venv .venv312
+.\.venv312\Scripts\pip install "numpy<2" "opencv-python<5" "pioneer-sdk2==0.15.1" pytest
+
+.\.venv312\Scripts\python run_real.py preflight
+.\.venv312\Scripts\python run_real.py align --point 0.95 1.70 --heading 0
+.\.venv312\Scripts\python run_real.py drift --watchdog 10.42.0.1
+.\.venv312\Scripts\python run_real.py demo --watchdog 10.42.0.1
+
+# стенд без железа (синтетический борт, CV на нём заведомо не сработает)
+.\.venv\Scripts\python run_real.py preflight --backend fake
+```
+
+Реальных лётных чисел в отчёте нет: симуляторные результаты остаются в
+`docs/08_final_protocol.md` без изменений, реальные полёты пишутся отдельно в
+`runs/real_*`.
+
 ## Три режима
 
 Ровно три режима, четвёртого нет. Один и тот же дрон меняет цвет и имя роли:
@@ -192,6 +216,10 @@ Shift) и дрон (T/G — ±y, H/F — ±x, R/V — высота, P — под
 | `tests/report.py` | 2D-карта поля, таймлайн, протокол C и финальный протокол Ф |
 | `tests/test_scenarios.py` | быстрые pytest-проверки без окна |
 | `tests/test_final_profile.py` | регрессии финального профиля: связь, позиция, реестр, импорт раскладки |
+| `tests/test_real_adapter.py` | адаптер без железа: привязка L→F, кроп 3:2→4:3, сторож, живая навигация |
+| `real/` | адаптер реального борта: SDK, привязка, дрейф, предполётная, камера, раннер |
+| `onboard/watchdog.py` | бортовой сторож: нет heartbeat 2 с → посадка на месте |
+| `run_real.py` | вход в полётный режим (см. `docs/REAL_DEMO.md`) |
 | `docs/` | экономика, архитектура, бюджет точности, геометрия/время, ТЗ, протокол Б, финальный профиль |
 
 `data/layout.json` хранит применённый полигон и площадки и не попадает в git.
