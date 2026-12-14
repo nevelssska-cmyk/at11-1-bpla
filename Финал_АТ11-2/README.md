@@ -8,7 +8,7 @@
 
 | Папка | Что внутри |
 |---|---|
-| `01_Документы/` | протокол Ф1–Ф6, лист заказчика, схема, протокол части Б, техническая записка, руководство по реальному борту, чек-лист выхода и шаблон протокола реального полёта (md + docx) |
+| `01_Документы/` | протокол Ф1–Ф6, лист заказчика, схема, протокол части Б, техническая записка, руководство по реальному борту, чек-лист выхода, шаблон протокола реального полёта и пошаговый чек-лист для новичка (md + docx) |
 | `02_Раскладки/` | `final_a/b/c.json`, `experiment_33.json` — фикстуры равной сложности |
 | `03_Результаты/` | полные прогоны A/B/C, пара эксперимента 3.3 и базовый C1–C8 |
 | `04_Код/` | `app.py`, `run_real.py`, `sim/`, `shared/`, `cv/`, `tests/`, `real/`, `onboard/`, `data/`, `requirements.txt` |
@@ -44,7 +44,7 @@ python -m venv .venv
 ```powershell
 .venv312/Scripts/python run_real.py preflight
 .venv312/Scripts/python run_real.py align --point 0.95 1.70 --heading 0
-.venv312/Scripts/python run_real.py drift
+.\.venv312\Scripts\python run_real.py drift --watchdog 10.42.0.1
 .venv312/Scripts/python run_real.py demo --watchdog 10.42.0.1
 ```
 
