@@ -46,6 +46,9 @@ python -m venv .venv
 .venv312/Scripts/python run_real.py align --point 0.95 1.70 --heading 0
 .\.venv312\Scripts\python run_real.py drift --watchdog 10.42.0.1
 .venv312/Scripts/python run_real.py demo --watchdog 10.42.0.1
+
+# USB-кабель: дрон 10.42.1.1, только наземные проверки
+.venv312/Scripts/python run_real.py preflight --tcp 10.42.1.1:20556
 ```
 
 Порядок, калибровка камеры, эксперимент с дрейфом OPT, проверка failsafe и

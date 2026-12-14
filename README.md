@@ -64,10 +64,14 @@ python -m venv .venv
 py -3.12 -m venv .venv312
 .\.venv312\Scripts\pip install "numpy<2" "opencv-python<5" "pioneer-sdk2==0.15.1" pytest
 
+# Wi-Fi: сеть PMINI2 (пароль geoscan123), дрон 10.42.0.1
 .\.venv312\Scripts\python run_real.py preflight
 .\.venv312\Scripts\python run_real.py align --point 0.95 1.70 --heading 0
 .\.venv312\Scripts\python run_real.py drift --watchdog 10.42.0.1
 .\.venv312\Scripts\python run_real.py demo --watchdog 10.42.0.1
+
+# USB-кабель: дрон 10.42.1.1; только наземные проверки, не полёт
+.\.venv312\Scripts\python run_real.py preflight --tcp 10.42.1.1:20556
 
 # стенд без железа (синтетический борт, CV на нём заведомо не сработает)
 .\.venv\Scripts\python run_real.py preflight --backend fake

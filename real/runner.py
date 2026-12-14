@@ -174,6 +174,7 @@ def _start_watchdog(args) -> HeartbeatLink | None:
 
 def _open_backend(args):
     backend = make_backend(args.backend, tcp=args.tcp,
+                           camera_ip=args.camera_ip,
                            camera=not args.no_camera, logger=print)
     backend.connect()
     return backend
@@ -542,7 +543,10 @@ def _common(parser: argparse.ArgumentParser, *, flight: bool) -> None:
                         choices=("pioneer", "fake"),
                         help="pioneer — реальный борт, fake — стенд без железа")
     parser.add_argument("--tcp", default="10.42.0.1:20556",
-                        help="адрес SDK автопилота (на борту 127.0.0.1:20556)")
+                        help="адрес SDK автопилота (по USB 10.42.1.1:20556, "
+                             "на борту 127.0.0.1:20556)")
+    parser.add_argument("--camera-ip", default=None,
+                        help="адрес камеры host:port (по умолчанию хост из --tcp, порт 8554)")
     parser.add_argument("--no-camera", action="store_true",
                         help="не открывать видеопоток")
     parser.add_argument("--no-led", action="store_true",

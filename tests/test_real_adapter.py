@@ -420,3 +420,32 @@ def test_executor_forgets_the_hold_when_the_link_returns(tmp_path):
     assert run.link_lost_at is None
     assert run.link_hold_started is False
     assert not run.aborted
+
+
+def test_camera_address_follows_the_selected_transport():
+    """USB and Wi-Fi give the drone different addresses; video moves with it."""
+    from real.backends.pioneer import PioneerBackend, camera_address
+
+    assert camera_address("10.42.0.1:20556") == "10.42.0.1:8554"
+    assert camera_address("10.42.1.1:20556") == "10.42.1.1:8554"
+    assert (camera_address("10.42.1.1:20556", "192.168.4.2:8554")
+            == "192.168.4.2:8554")
+
+    usb = PioneerBackend(tcp="10.42.1.1:20556", logger=lambda *_: None)
+    assert usb.tcp == "10.42.1.1:20556"
+    assert usb.camera_ip == "10.42.1.1:8554"
+    assert usb.describe()["camera_ip"] == "10.42.1.1:8554"
+
+    manual = PioneerBackend(tcp="10.42.1.1:20556",
+                            camera_ip="10.42.1.1:9554",
+                            logger=lambda *_: None)
+    assert manual.camera_ip == "10.42.1.1:9554"
+
+
+def test_fake_backend_accepts_the_camera_ip_option():
+    from real.backends import make_backend
+
+    backend = make_backend("fake", tcp="10.42.1.1:20556",
+                           camera_ip="10.42.1.1:8554",
+                           camera=True, logger=lambda *_: None)
+    assert backend.name == "fake"

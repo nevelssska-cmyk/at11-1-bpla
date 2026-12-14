@@ -23,9 +23,24 @@ from real.types import BackendError, Pose, Snapshot
 
 LINK_TIMEOUT_S = 1.0
 TELEMETRY_HZ = 20.0
+CAMERA_PORT = 8554
 
 _FLY_STATE = {"on_land": "land", "armed": "armed", "in_sky": "sky"}
 _NAV_STATE = {"no_data": "no_data", "cannot": "cannot", "low": "low", "ok": "ok"}
+
+
+def camera_address(tcp: str, camera_ip: str | None = None) -> str:
+    """Return the RTSP ``host:port`` that belongs to the autopilot at ``tcp``.
+
+    Over Wi-Fi and over the USB link the drone has two different addresses
+    (``10.42.0.1`` and ``10.42.1.1``), while the stream always sits on port
+    8554 of the same host.  Deriving it from ``--tcp`` keeps the camera on the
+    same transport the operator selected; ``camera_ip`` is an escape hatch.
+    """
+    if camera_ip:
+        return str(camera_ip)
+    host = str(tcp).rsplit(":", 1)[0] if ":" in str(tcp) else str(tcp)
+    return f"{host}:{CAMERA_PORT}"
 
 
 def _enum_name(value) -> str:
@@ -40,8 +55,10 @@ class PioneerBackend:
     name = "pioneer"
 
     def __init__(self, tcp: str = "10.42.0.1:20556", camera: bool = True,
+                 camera_ip: str | None = None,
                  logger=print, **_: object):
         self.tcp = tcp
+        self.camera_ip = camera_address(tcp, camera_ip)
         self.want_camera = bool(camera)
         self.logger = logger
         self._sdk = None
@@ -85,7 +102,7 @@ class PioneerBackend:
         if self.want_camera:
             try:
                 from pioneer_sdk2 import Camera
-                self._camera = Camera()
+                self._camera = Camera(camera_ip=self.camera_ip)
                 self._camera_thread = threading.Thread(
                     target=self._camera_loop, name="pioneer-camera", daemon=True)
                 self._camera_thread.start()
@@ -123,6 +140,7 @@ class PioneerBackend:
         info = {
             "backend": "pioneer",
             "tcp": self.tcp,
+            "camera_ip": self.camera_ip,
             "camera": self._camera is not None,
             "camera_fps": round(fps, 1),
             "camera_error": self._cam_error,
