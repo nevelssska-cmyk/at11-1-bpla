@@ -3,9 +3,15 @@
 The Pioneer Mini 2 has no RTSP publisher for its cameras out of the box, its
 servo daemon lives behind a local unix socket and the heartbeat watchdog must
 run on the board.  All three are set up from the laptop over SSH with the key
-``~/.ssh/at11_drone`` (installed once by ``tools/install_onboard.ps1`` or by
-hand).  Every function degrades gracefully: when SSH is not available the
-caller gets ``False`` and the operator can still do the step manually.
+``~/.ssh/at11_drone`` (installed once via the code-server terminal at
+``http://10.42.0.1:9999`` -> terminal -> append the public key to
+``~/.ssh/authorized_keys``).
+
+Two airframes answer on the same addresses (``10.42.0.1``), but they have
+different SSH host keys, so every role keeps its own ``known_hosts`` file
+(``~/.ssh/at11_known_hosts_<role>``).  Every function degrades gracefully:
+when SSH is not available the caller gets ``False`` and the operator can
+still start the piece by hand.
 """
 from __future__ import annotations
 
@@ -23,25 +29,27 @@ DEFAULT_HOST = "10.42.0.1"
 REMOTE_DIR = "/home/pioneermini"
 
 
-def _ssh_cmd(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
-             key: str | Path | None = None, port: int = 22) -> list[str]:
-    key_path = Path(key).expanduser() if key else DEFAULT_KEY
-    return [
-        "ssh", "-i", str(key_path), "-p", str(port),
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", f"UserKnownHostsFile={DEFAULT_KNOWN_HOSTS}",
-        "-o", "ConnectTimeout=6",
-        f"{user}@{host}",
-    ]
+def _resolve(path: str | Path | None, default: Path) -> Path:
+    if path is None:
+        return default
+    return Path(path).expanduser()
+
+
+def _ssh_opts(key: str | Path | None, known_hosts: str | Path | None) -> list[str]:
+    key_path = _resolve(key, DEFAULT_KEY)
+    kh = _resolve(known_hosts, DEFAULT_KNOWN_HOSTS)
+    return ["-i", str(key_path), "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={kh}", "-o", "ConnectTimeout=6"]
 
 
 def run(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
         key: str | Path | None = None, command: str = "",
-        timeout: float = 25.0) -> tuple[int, str, str]:
+        timeout: float = 25.0, known_hosts: str | Path | None = None
+        ) -> tuple[int, str, str]:
     """Run one command on the drone; returns (returncode, stdout, stderr)."""
     try:
-        cp = subprocess.run(_ssh_cmd(host, user, key) + [command],
+        cp = subprocess.run(["ssh", *_ssh_opts(key, known_hosts), f"{user}@{host}", command],
                             capture_output=True, text=True, timeout=timeout)
         return cp.returncode, cp.stdout or "", cp.stderr or ""
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -50,15 +58,11 @@ def run(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
 
 def copy(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
          key: str | Path | None = None, local: str | Path = "",
-         remote: str = "", timeout: float = 25.0) -> bool:
-    key_path = Path(key).expanduser() if key else DEFAULT_KEY
-    target = f"{user}@{host}:{remote}"
+         remote: str = "", timeout: float = 25.0,
+         known_hosts: str | Path | None = None) -> bool:
     try:
         cp = subprocess.run(
-            ["scp", "-i", str(key_path), "-o", "BatchMode=yes",
-             "-o", "StrictHostKeyChecking=accept-new",
-             "-o", f"UserKnownHostsFile={DEFAULT_KNOWN_HOSTS}",
-             str(local), target],
+            ["scp", *_ssh_opts(key, known_hosts), str(local), f"{user}@{host}:{remote}"],
             capture_output=True, text=True, timeout=timeout)
         return cp.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -66,8 +70,10 @@ def copy(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
 
 
 def ssh_ready(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
-              key: str | Path | None = None) -> bool:
-    rc, out, _err = run(host, user, key, "echo AT11_SSH_OK", timeout=10)
+              key: str | Path | None = None, known_hosts: str | Path | None = None
+              ) -> bool:
+    rc, out, _err = run(host, user, key, "echo AT11_SSH_OK", timeout=10,
+                        known_hosts=known_hosts)
     return rc == 0 and "AT11_SSH_OK" in out
 
 
@@ -88,23 +94,25 @@ def rtsp_ready(host: str = DEFAULT_HOST, port: int = 8554,
 
 def ensure_stream(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
                   key: str | Path | None = None, stream: str = "maincamera",
-                  bitrate: int = 4_000_000, logger=print) -> bool:
+                  bitrate: int = 4_000_000, logger=print,
+                  known_hosts: str | Path | None = None) -> bool:
     """Make the onboard camera available as ``rtsp://host:8554/<stream>``."""
     if rtsp_ready(host, stream=stream):
         logger(f"[onboard] поток {stream} уже идёт")
         return True
-    if not ssh_ready(host, user, key):
+    if not ssh_ready(host, user, key, known_hosts=known_hosts):
         logger(f"[onboard] SSH {user}@{host} недоступен — поток {stream} "
                "запустите на борту вручную (onboard/start_stream.sh)")
         return False
     local = ONBOARD_DIR / "start_stream.sh"
     remote = f"{REMOTE_DIR}/start_stream.sh"
-    if not copy(host, user, key, local, remote):
+    if not copy(host, user, key, local, remote, known_hosts=known_hosts):
         logger("[onboard] не удалось скопировать start_stream.sh")
         return False
     camera = "opt" if stream.startswith("opt") else "main"
     rc, out, err = run(host, user, key,
-                       f"bash {remote} {camera} {int(bitrate)}", timeout=45)
+                       f"bash {remote} {camera} {int(bitrate)}", timeout=45,
+                       known_hosts=known_hosts)
     logger(f"[onboard] start_stream: {out.strip() or err.strip()}")
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline:
@@ -118,26 +126,28 @@ def ensure_stream(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
 
 def ensure_watchdog(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
                     key: str | Path | None = None, port: int = 9999,
-                    timeout: float = 2.0, logger=print) -> bool:
+                    timeout: float = 2.0, logger=print,
+                    known_hosts: str | Path | None = None) -> bool:
     """Start ``watchdog.py`` on the board if it is not running."""
-    if not ssh_ready(host, user, key):
+    if not ssh_ready(host, user, key, known_hosts=known_hosts):
         logger(f"[onboard] SSH {user}@{host} недоступен — сторож не запущен")
         return False
-    pattern = f"[a]t11_watchdog.py"
-    rc, out, _err = run(host, user, key, f'pgrep -f "{pattern}"')
+    pattern = "[a]t11_watchdog.py"
+    rc, out, _err = run(host, user, key, f'pgrep -f "{pattern}"',
+                        known_hosts=known_hosts)
     if rc == 0 and out.strip():
         logger("[onboard] сторож уже работает")
         return True
     local = ONBOARD_DIR / "watchdog.py"
     remote = f"{REMOTE_DIR}/at11_watchdog.py"
-    if not copy(host, user, key, local, remote):
+    if not copy(host, user, key, local, remote, known_hosts=known_hosts):
         logger("[onboard] не удалось скопировать watchdog.py")
         return False
     cmd = (f"cd {REMOTE_DIR} && setsid nohup python3 at11_watchdog.py "
            f"--port {int(port)} --timeout {float(timeout)} "
            f"> /tmp/at11_wd.log 2>&1 < /dev/null & sleep 2; "
            f'pgrep -f "{pattern}" >/dev/null && echo AT11_WD_UP')
-    rc, out, err = run(host, user, key, cmd, timeout=20)
+    rc, out, err = run(host, user, key, cmd, timeout=20, known_hosts=known_hosts)
     if "AT11_WD_UP" in out:
         logger("[onboard] сторож запущен")
         return True
@@ -147,16 +157,17 @@ def ensure_watchdog(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
 
 def set_gimbal(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
                key: str | Path | None = None, angle: float = -80.0,
-               logger=print) -> bool:
+               logger=print, known_hosts: str | Path | None = None) -> bool:
     """Move the camera servo to ``angle`` (integer degrees, daemon protocol)."""
     local = ONBOARD_DIR / "set_gimbal.py"
     remote = f"{REMOTE_DIR}/set_gimbal.py"
-    if not ssh_ready(host, user, key):
+    if not ssh_ready(host, user, key, known_hosts=known_hosts):
         return False
-    if not copy(host, user, key, local, remote):
+    if not copy(host, user, key, local, remote, known_hosts=known_hosts):
         return False
     rc, out, err = run(host, user, key,
-                       f"python3 {remote} {int(round(angle))} high", timeout=15)
+                       f"python3 {remote} {int(round(angle))} high", timeout=15,
+                       known_hosts=known_hosts)
     ok = rc == 0
     logger(f"[onboard] сервокамера {angle:+.0f}°: {(out or err).strip()}")
     return ok
@@ -164,4 +175,4 @@ def set_gimbal(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
 
 __all__ = ["run", "copy", "ssh_ready", "rtsp_ready", "ensure_stream",
            "ensure_watchdog", "set_gimbal", "DEFAULT_KEY", "DEFAULT_HOST",
-           "DEFAULT_USER"]
+           "DEFAULT_USER", "DEFAULT_KNOWN_HOSTS"]

@@ -219,15 +219,16 @@ def _prepare_onboard(args, profile=None, *, watchdog: bool = True) -> None:
     stream = (getattr(args, "camera_stream", None)
               or (fleet.spec(_role(args)).get("camera_stream") if _role(args) else None)
               or "maincamera")
+    kh = opts["known_hosts"]
     if not getattr(args, "no_camera", False) or profile is not None:
         remote.ensure_stream(host=opts["host"], user=opts["user"], key=opts["key"],
-                             stream=stream)
+                             stream=stream, known_hosts=kh)
     if watchdog and not getattr(args, "no_watchdog", False) and getattr(args, "watchdog", ""):
         remote.ensure_watchdog(host=opts["host"], user=opts["user"], key=opts["key"],
-                               port=args.watchdog_port)
+                               port=args.watchdog_port, known_hosts=kh)
     if profile is not None and profile.gimbal_deg is not None:
         remote.set_gimbal(host=opts["host"], user=opts["user"], key=opts["key"],
-                          angle=profile.gimbal_deg)
+                          angle=profile.gimbal_deg, known_hosts=kh)
 
 
 def _ssh_opts(args) -> dict:
@@ -235,9 +236,11 @@ def _ssh_opts(args) -> dict:
     spec = fleet.spec(role) if role else {}
     ssh = spec.get("ssh") or {}
     host = ssh.get("host") or str(getattr(args, "tcp", "10.42.0.1:20556")).split(":")[0]
+    default_kh = str(Path.home() / ".ssh" / f"at11_known_hosts_{role}") if role else None
     return {"host": host,
             "user": ssh.get("user") or "pioneermini",
-            "key": ssh.get("key") or None}
+            "key": ssh.get("key") or None,
+            "known_hosts": ssh.get("known_hosts") or default_kh}
 
 
 def _gimbal_hook(args):
@@ -248,7 +251,8 @@ def _gimbal_hook(args):
     def hook(deg: float) -> bool:
         from real import remote
         return remote.set_gimbal(host=opts["host"], user=opts["user"],
-                                 key=opts["key"], angle=deg)
+                                 key=opts["key"], angle=deg,
+                                 known_hosts=opts["known_hosts"])
     return hook
 
 

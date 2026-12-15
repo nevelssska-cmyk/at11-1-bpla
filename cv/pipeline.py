@@ -129,12 +129,31 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
         else:
             dets = detect_plots(img, fid)
         for d in dets:
-            loc = pixel_to_local(d.u, d.v, meta["pose"], calibration.f_px,
-                                 tilt_deg=tilt_used)
-            if loc is None:
-                continue
-            lx, ly = loc
-            d.x, d.y = apply_similarity(calibration.transform, lx, ly)
+            quad_px = (d.details or {}).get("quad_px") if prof.marker_kind == "fiducial" else None
+            if quad_px:
+                # A printed plot is a floor rectangle: the mean of its four
+                # corner projections is its exact centre even under strong
+                # perspective, while the pixel centroid is pulled to the near
+                # side.  Corners come from the detector in the same order.
+                pts = []
+                for cu, cv in quad_px:
+                    loc = pixel_to_local(float(cu), float(cv), meta["pose"],
+                                         calibration.f_px, tilt_deg=tilt_used)
+                    if loc is None:
+                        pts = []
+                        break
+                    pts.append(apply_similarity(calibration.transform, *loc))
+                if not pts:
+                    continue
+                d.x = sum(p[0] for p in pts) / len(pts)
+                d.y = sum(p[1] for p in pts) / len(pts)
+            else:
+                loc = pixel_to_local(d.u, d.v, meta["pose"], calibration.f_px,
+                                     tilt_deg=tilt_used)
+                if loc is None:
+                    continue
+                lx, ly = loc
+                d.x, d.y = apply_similarity(calibration.transform, lx, ly)
             all_detections.append(d)
             detection_rows.append({
                 "frame_id": fid, "class": d.klass,
