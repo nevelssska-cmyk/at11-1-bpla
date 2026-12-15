@@ -486,7 +486,7 @@ def cmd_camera_calib(args) -> int:
         payload = solve(pattern=(args.cols, args.rows), square_m=args.square,
                         out=args.out or _intrinsics_path(args))
         return 0 if payload else 1
-    _prepare_onboard(args, None, watchdog=False)
+    _prepare_onboard(args, _profile(args), watchdog=False)
     backend = _open_backend(args)
     try:
         capture(backend, out_dir=args.dir or CALIB_DIR, count=args.capture)
