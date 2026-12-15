@@ -35,17 +35,83 @@ def test_starts_are_scaled_proportionally_from_the_base_field():
     assert FINAL_3X3.starts["executor"] == pytest.approx((ex, ey))
 
 
-def test_recon_scan_stays_inside_the_field_and_clear_of_the_forbidden_zone():
-    path = FINAL_3X3.scan_path
-    assert len(path) >= 6
+def test_final_profile_is_a_tilted_camera_survey():
+    assert FINAL_3X3.tilt_deg == pytest.approx(30.0)
+    assert FINAL_3X3.gimbal_deg == pytest.approx(30.0)
+    assert (FINAL_3X3.field_w, FINAL_3X3.field_h) == (3.0, 3.0)
+    assert FINAL_3X3.alt_nominal == pytest.approx(1.2)
+    assert len(FINAL_3X3.scan_path) == 9
+    assert FINAL_3X3.calib_point == pytest.approx((1.20, 0.45))
+
+
+def test_recon_scan_stays_clear_of_the_forbidden_zone():
+    path = list(FINAL_3X3.scan_path) + [FINAL_3X3.calib_point]
     for x, y in path:
-        assert 0.0 <= x <= 3.0 and 0.0 <= y <= 3.0
+        # stations may sit just outside the printed sheet (south side, y=-0.6)
+        assert -0.8 <= x <= 3.8 and -0.8 <= y <= 3.8
         assert distance_to_polygon(x, y, FINAL_3X3.no_fly) > FORBIDDEN_EXPANSION
-    # consecutive stations must not cut through the expanded zone
     from cv.planner import safe_leg
     for a, b in zip(path, path[1:]):
         leg = safe_leg(a, b, list(FINAL_3X3.no_fly), field_w=3.0, field_h=3.0)
         assert leg is not None, (a, b)
+
+
+def _plot_quad(plot, station, profile=FINAL_3X3):
+    s = 0.5
+    w, h = plot.get("outer_w", 0.567), plot.get("outer_h", 0.463)
+    pose = {"x": station[0], "y": station[1], "alt": profile.alt_nominal, "yaw": 0.0}
+    quad = []
+    for dx, dy in ((-s * w, -s * h), (s * w, -s * h), (s * w, s * h), (-s * w, s * h)):
+        px = local_to_pixel(plot["x"] + dx, plot["y"] + dy, pose, camera_f_px(IMG_W),
+                            tilt_deg=profile.tilt_deg)
+        if px is None:
+            return None
+        quad.append(px)
+    return quad
+
+
+def test_tilted_scan_covers_every_plot_with_enough_resolution():
+    f_px = camera_f_px(IMG_W)
+    for plot in FINAL_3X3.plots:
+        covered = False
+        for station in FINAL_3X3.scan_path:
+            quad = _plot_quad(plot, station)
+            if quad is None:
+                continue
+            xs = [p[0] for p in quad]
+            ys = [p[1] for p in quad]
+            if min(xs) < 6 or max(xs) > IMG_W - 6 or min(ys) < 6 or max(ys) > IMG_H - 6:
+                continue
+            import cv2 as _cv
+            import numpy as _np
+            arr = _np.array(quad, _np.float32)
+            area_frac = float(_cv.contourArea(arr)) / (IMG_W * IMG_H)
+            sides = [float(_np.linalg.norm(arr[i] - arr[(i + 1) % 4])) for i in range(4)]
+            dx = plot["x"] - station[0]
+            dy = plot["y"] - station[1]
+            slant = math.sqrt(dx * dx + dy * dy + FINAL_3X3.alt_nominal ** 2)
+            cube_px = 0.03 * f_px / slant
+            if (0.004 <= area_frac <= 0.35 and max(sides) / min(sides) <= 2.2
+                    and cube_px >= 7.0):
+                covered = True
+                break
+        assert covered, plot["id"]
+
+
+def test_calibration_station_sees_printed_markers():
+    from cv.calibration import local_to_pixel as l2p
+    pose = {"x": FINAL_3X3.calib_point[0], "y": FINAL_3X3.calib_point[1],
+            "alt": FINAL_3X3.alt_nominal, "yaw": 0.0}
+    seen = []
+    for table in (FINAL_3X3.calib_markers, FINAL_3X3.check_markers):
+        for name, (mx, my, _rgb) in table.items():
+            quad = [l2p(mx + dx, my + dy, pose, camera_f_px(IMG_W),
+                        tilt_deg=FINAL_3X3.tilt_deg)
+                    for dx, dy in ((-0.06, -0.06), (0.06, -0.06), (0.06, 0.06), (-0.06, 0.06))]
+            if all(p is not None and 4 <= p[0] <= IMG_W - 4 and 4 <= p[1] <= IMG_H - 4
+                   for p in quad):
+                seen.append(name)
+    assert len(seen) >= 3 and {"O1", "O2", "K1"} <= set(seen)
 
 
 def test_base_profile_is_unchanged():
@@ -88,7 +154,7 @@ def _draw_marker(img: np.ndarray, u: float, v: float, size_px: float) -> None:
 
 def test_printed_fiducials_are_detected_and_calibration_resolves_their_names():
     f_px = camera_f_px(IMG_W)
-    alt = FINAL_3X3.calib_alt
+    alt = 2.9
     pose = {"x": 0.0, "y": 0.0, "alt": alt, "yaw": 0.0}
     truth = LocalFrame("L_test", (1.5, 1.53), 0.0)
     img = np.full((IMG_H, IMG_W, 3), 255, np.uint8)
@@ -116,6 +182,52 @@ def test_calibration_refuses_when_printed_markers_are_missing():
     with pytest.raises(CalibrationError):
         calibrate(img, {"x": 0, "y": 0, "alt": 2.9, "yaw": 0.0}, 457.0,
                   profile=FINAL_3X3)
+
+
+def _draw_anchored_marker(img: np.ndarray, centre, quad) -> None:
+    """Paint the dark cells as a filled blob symmetric about the marker centre."""
+    xs = [p[0] for p in quad]
+    ys = [p[1] for p in quad]
+    hw = max(1.0, (max(xs) - min(xs)) * 0.18)
+    hh = max(1.0, (max(ys) - min(ys)) * 0.20)
+    a = (int(round(centre[0] - hw)), int(round(centre[1] - hh)))
+    b = (int(round(centre[0] + hw)), int(round(centre[1] + hh)))
+    cv2.rectangle(img, a, b, (20, 20, 20), -1)
+
+
+def test_anchored_calibration_checks_markers_and_fits_the_camera_tilt():
+    f_px = camera_f_px(IMG_W)
+    anchor = LocalFrame("L_real", (0.475, 1.275), 0.0)
+    station = FINAL_3X3.calib_point
+    lx, ly = anchor.to_local(*station)
+    pose = {"x": lx, "y": ly, "alt": FINAL_3X3.alt_nominal, "yaw": 0.0}
+    truth_tilt = 27.5          # the profile says 30: the fit must find the truth
+    from cv.calibration import local_to_pixel as l2p
+    img = np.full((IMG_H, IMG_W, 3), 255, np.uint8)
+    drawn = 0
+    for table in (FINAL_3X3.calib_markers, FINAL_3X3.check_markers):
+        for _name, (mx, my, _rgb) in table.items():
+            quad = []
+            for dx, dy in ((-0.06, -0.06), (0.06, -0.06), (0.06, 0.06), (-0.06, 0.06)):
+                ax, ay = anchor.to_local(mx + dx, my + dy)
+                px = l2p(ax, ay, pose, f_px, tilt_deg=truth_tilt)
+                quad.append(px)
+            if any(p is None or not (4 <= p[0] <= IMG_W - 4 and 4 <= p[1] <= IMG_H - 4)
+                   for p in quad):
+                continue
+            c = l2p(*anchor.to_local(mx, my), pose, f_px, tilt_deg=truth_tilt)
+            _draw_anchored_marker(img, c, quad)
+            drawn += 1
+    assert drawn >= 3
+
+    cal = calibrate(img, pose, f_px, profile=FINAL_3X3, anchor=anchor)
+    assert cal.anchored
+    assert cal.tilt_deg == pytest.approx(truth_tilt, abs=0.4)
+    assert cal.worst_check_mm < 15.0
+    assert set(cal.check_errors_mm) == {"O1", "O2", "K1"}
+    # the transform is exactly the measured alignment
+    ax, ay = apply_similarity(cal.transform, lx, ly)
+    assert (ax, ay) == pytest.approx(station, abs=1e-9)
 
 
 def test_printed_plot_rectangle_and_class_mark_are_read():

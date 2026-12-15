@@ -23,6 +23,7 @@ from shared.world import IMG_H, IMG_W
 FIDUCIAL_MIN_AREA = 12          # px, one black cell
 FIDUCIAL_MAX_AREA_FRAC = 0.05   # of the frame, one black cell
 FIDUCIAL_DARK_V = 90
+FIDUCIAL_MAX_SAT = 75           # black ink is neutral; printed leaves are green
 
 # --- plot rectangles: light sage-green fill of the printed plots
 PLOT_HUE = (24, 48)             # OpenCV hue (0..179), yellow-green
@@ -130,6 +131,41 @@ def detect_fiducials(frame: np.ndarray) -> list[dict]:
                > (0.4 * o["size_px"]) ** 2 for o in unique):
             unique.append(m)
     return unique
+
+
+def measure_marker_centre(frame: np.ndarray, quad, *,
+                           dark_v: int = FIDUCIAL_DARK_V,
+                           max_sat: int = FIDUCIAL_MAX_SAT):
+    """Centroid of the dark 2x2 cells inside a predicted marker quad.
+
+    The two black cells are symmetric about the marker centre, so their
+    centroid is the marker centre: no pattern recognition is needed and the
+    estimate survives the strong perspective foreshortening of the tilted
+    camera.  Returns ``(u, v)`` or ``None`` when the quad is not dark enough.
+    """
+    pts = np.asarray(quad, dtype=np.float32).reshape(-1, 2)
+    if len(pts) < 3:
+        return None
+    h, w = frame.shape[:2]
+    x0 = int(max(0, np.floor(pts[:, 0].min()) - 1))
+    y0 = int(max(0, np.floor(pts[:, 1].min()) - 1))
+    x1 = int(min(w, np.ceil(pts[:, 0].max()) + 1))
+    y1 = int(min(h, np.ceil(pts[:, 1].max()) + 1))
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return None
+    roi = frame[y0:y1, x0:x1]
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)[:, :, 1]
+    dark = ((gray < dark_v) & (sat < max_sat)).astype(np.uint8)
+    poly = (pts - np.array([x0, y0], np.float32)).round().astype(np.int32)
+    inside = np.zeros(dark.shape, np.uint8)
+    cv2.fillPoly(inside, [poly], 1)
+    dark &= inside
+    ys, xs = np.nonzero(dark)
+    marker_area = float(cv2.contourArea(pts))
+    if len(xs) < 4 or (marker_area > 0 and len(xs) < 0.08 * marker_area):
+        return None
+    return x0 + float(xs.mean()), y0 + float(ys.mean())
 
 
 def detect_plot_rects(frame: np.ndarray, *, hue: tuple[int, int] = PLOT_HUE,
@@ -250,5 +286,5 @@ def detect_printed_plots(frame: np.ndarray, frame_id: str = "",
     return unique
 
 
-__all__ = ["detect_fiducials", "detect_plot_rects", "classify_mark",
-           "detect_printed_plots"]
+__all__ = ["detect_fiducials", "measure_marker_centre", "detect_plot_rects",
+           "classify_mark", "detect_printed_plots"]

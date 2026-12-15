@@ -480,8 +480,9 @@ def cmd_drift(args) -> int:
 def cmd_camera_calib(args) -> int:
     if args.solve and not args.capture:
         payload = solve(pattern=(args.cols, args.rows), square_m=args.square,
-                        out=args.out or INTRINSICS_PATH)
+                        out=args.out or _intrinsics_path(args))
         return 0 if payload else 1
+    _prepare_onboard(args, None, watchdog=False)
     backend = _open_backend(args)
     try:
         capture(backend, out_dir=args.dir or CALIB_DIR, count=args.capture)
@@ -489,7 +490,7 @@ def cmd_camera_calib(args) -> int:
         backend.close()
     if args.solve:
         solve(pattern=(args.cols, args.rows), square_m=args.square,
-              out=args.out or INTRINSICS_PATH)
+              out=args.out or _intrinsics_path(args))
     else:
         print("[calib] кадры сняты. Теперь: python run_real.py camera-calib --solve")
     return 0
@@ -548,11 +549,11 @@ def _run_recon(args, backend, frame: LocalFrame, camera_info: dict,
     return True, run_dir
 
 
-def _run_cv(run_dir: Path, budget_s: float, profile=None) -> str | None:
+def _run_cv(run_dir: Path, budget_s: float, profile=None, anchor=None) -> str | None:
     print("[cv] обработка кадров ...")
     payload = run_pipeline_safe(run_dir, progress=lambda stage, f:
                                 print(f"[cv] {f:4.0%} {stage}"),
-                                budget_s=budget_s, profile=profile)
+                                budget_s=budget_s, profile=profile, anchor=anchor)
     if not payload.get("ok"):
         print("[cv] ОШИБКА:", payload.get("error"))
         return None
@@ -618,7 +619,7 @@ def cmd_recon(args) -> int:
                                  profile=profile)
         if not ok:
             return 1
-        mission = _run_cv(run_dir, args.budget, profile=profile)
+        mission = _run_cv(run_dir, args.budget, profile=profile, anchor=frame)
         return 0 if mission else 1
     finally:
         backend.close()
@@ -663,7 +664,7 @@ def cmd_demo(args) -> int:
                                  profile=profile)
         if not ok:
             return 1
-        mission = _run_cv(run_dir, args.budget, profile=profile)
+        mission = _run_cv(run_dir, args.budget, profile=profile, anchor=frame)
         if not mission:
             return 1
         if args.recon_only:

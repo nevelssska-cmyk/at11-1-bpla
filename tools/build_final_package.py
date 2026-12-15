@@ -163,7 +163,7 @@ python -m venv .venv
 Без окна:
 
 ```powershell
-.\\.venv\\Scripts\\python -m pytest tests -q          # 85 passed
+.\\.venv\\Scripts\\python -m pytest tests -q          # 89 passed
 .\\.venv\\Scripts\\python app.py --selftest           # selftest: OK
 .\\.venv\\Scripts\\python app.py --tests              # C1–C8, 8/8 PASS
 .\\.venv\\Scripts\\python app.py --final              # Ф1–Ф6, 6/6 PASS

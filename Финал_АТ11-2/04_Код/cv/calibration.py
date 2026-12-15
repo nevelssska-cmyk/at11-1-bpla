@@ -201,6 +201,8 @@ class Calibration:
     markers: dict[str, tuple[float, float]]
     check_points: dict[str, tuple[float, float]]
     worst_check_mm: float
+    tilt_deg: float = 90.0                         # tilt used for pixel -> floor
+    anchored: bool = False                         # transform taken from align
 
     def as_dict(self) -> dict:
         return {
@@ -211,6 +213,8 @@ class Calibration:
             "fit_errors_mm": self.fit_errors_mm,
             "check_errors_mm": self.check_errors_mm,
             "worst_check_mm": self.worst_check_mm,
+            "tilt_deg": self.tilt_deg,
+            "anchored": self.anchored,
             "markers_px": {k: list(v) for k, v in self.markers.items()},
             "check_points_px": {k: list(v) for k, v in self.check_points.items()},
         }
@@ -266,7 +270,8 @@ def _fit_and_check(found: dict[str, tuple[float, float]], pose_local: dict,
     return Calibration(f_px=f_px, transform=transform, homography=homography,
                        check_errors_mm=check_errors, fit_errors_mm=fit_errors,
                        markers={n: found[n] for n in prof.calib_markers if n in found},
-                       check_points=check_pts, worst_check_mm=worst)
+                       check_points=check_pts, worst_check_mm=worst,
+                       tilt_deg=float(tilt_deg))
 
 
 def _calibrate_fiducials(frame: np.ndarray, pose_local: dict, f_px: float,
@@ -326,21 +331,131 @@ def _calibrate_fiducials(frame: np.ndarray, pose_local: dict, f_px: float,
     return best
 
 
+def _calibrate_anchored(frame: np.ndarray, pose_local: dict, f_px: float,
+                        prof: FieldProfile, anchor) -> Calibration:
+    """Printed field with the L -> F frame known from ``align``.
+
+    The drone measures its L -> F similarity while hovering over the pad
+    (``run_real.py align``); that transform is the anchor.  The printed
+    markers visible at the calibration hover point are then used to check
+    the floor-projection model (printed coordinates, focal length, camera
+    tilt) and to fit the actual camera tilt, which is only known nominally
+    from the servo angle.  The tilted camera foreshortens far markers to a
+    few pixels vertically, so the marker centre is the centroid of its two
+    symmetric dark cells rather than a pattern-recognition result.
+    """
+    from cv.printed import measure_marker_centre
+
+    all_markers = {**prof.calib_markers, **prof.check_markers}
+    size = float(prof.marker_size)
+
+    def marker_quads(tilt: float) -> dict[str, list[tuple[float, float]]]:
+        out: dict[str, list[tuple[float, float]]] = {}
+        for name, (mx, my, _rgb) in all_markers.items():
+            quad = []
+            for dx, dy in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)):
+                lx, ly = anchor.to_local(float(mx) + dx * size, float(my) + dy * size)
+                px = local_to_pixel(lx, ly, pose_local, f_px, tilt_deg=tilt,
+                                    width=IMG_W, height=IMG_H)
+                if px is None or not (1.0 <= px[0] <= IMG_W - 1.0
+                                      and 1.0 <= px[1] <= IMG_H - 1.0):
+                    quad = []
+                    break
+                quad.append((float(px[0]), float(px[1])))
+            if quad:
+                out[name] = quad
+        return out
+
+    def residuals(measured: dict[str, tuple[float, float]], tilt: float) -> dict[str, float]:
+        errs: dict[str, float] = {}
+        for name, (u, v) in measured.items():
+            loc = pixel_to_local(u, v, pose_local, f_px, tilt_deg=tilt,
+                                 width=IMG_W, height=IMG_H)
+            if loc is None:
+                errs[name] = float("inf")
+                continue
+            fx, fy = anchor.to_field(*loc)
+            mx, my = all_markers[name][0], all_markers[name][1]
+            errs[name] = math.hypot(fx - float(mx), fy - float(my))
+        return errs
+
+    def try_tilt(tilt: float):
+        measured: dict[str, tuple[float, float]] = {}
+        for name, quad in marker_quads(tilt).items():
+            centre = measure_marker_centre(frame, quad)
+            if centre is not None:
+                measured[name] = centre
+        if not measured:
+            return None
+        errs = residuals(measured, tilt)
+        rms = math.sqrt(sum(e * e for e in errs.values()) / len(errs))
+        return measured, errs, rms
+
+    guess = float(prof.tilt_deg)
+    measured = None
+    errs: dict[str, float] = {}
+    tilt_used = guess
+    # the servo angle gives the tilt only nominally, and the predicted marker
+    # positions move by tens of pixels per degree: search the tilt that lands
+    # the predicted marker squares on dark ink with the smallest residual.
+    best_cost = float("inf")
+    cand = 10.0
+    while cand <= 70.0 + 1e-9:
+        trial = try_tilt(cand)
+        if trial is not None and trial[2] < best_cost:
+            best_cost = trial[2]
+            tilt_used = cand
+        cand += 0.5
+    if best_cost == float("inf"):
+        raise CalibrationError(
+            "печатные маркеры не найдены в калибровочном кадре: проверьте точку "
+            f"калибровки ({prof.calib_point[0]:.2f}, {prof.calib_point[1]:.2f}) "
+            f"и угол камеры (tilt {guess:.0f}°)")
+    lo = tilt_used - 0.5
+    for j in range(21):
+        c2 = lo + j * 0.05
+        trial = try_tilt(c2)
+        if trial is not None and trial[2] < best_cost:
+            best_cost = trial[2]
+            tilt_used = c2
+    final = try_tilt(tilt_used)
+    if final is None:
+        raise CalibrationError("печатные маркеры потеряны при уточнении угла")
+    measured, errs, _rms = final
+    check_errors_mm = {k: round(v * 1000.0, 2) for k, v in errs.items()}
+    worst = max(errs.values()) * 1000.0 if errs else float("inf")
+    transform = (1.0, float(anchor.yaw_deg),
+                 float(anchor.origin[0]), float(anchor.origin[1]))
+    return Calibration(f_px=f_px, transform=transform, homography=None,
+                       check_errors_mm=check_errors_mm, fit_errors_mm={},
+                       markers=dict(measured), check_points={},
+                       worst_check_mm=float(worst), tilt_deg=float(tilt_used),
+                       anchored=True)
+
+
 def calibrate(frame: np.ndarray, pose_local: dict,
               f_px: float | None = None, *,
               profile: FieldProfile | str | None = None,
-              tilt_deg: float | None = None) -> Calibration:
+              tilt_deg: float | None = None,
+              anchor=None) -> Calibration:
     """Fit L -> F and pixel -> F from the calibration frame.
 
     ``pose_local`` is the camera pose in the local navigation frame.  ``f_px``
     overrides the nominal focal length: a real camera must use the value from
     its intrinsic calibration, otherwise every pixel-to-metre conversion is
     scaled by the ratio of the real and nominal fields of view.
+
+    ``anchor`` is a measured L -> F frame (:class:`shared.frames.LocalFrame`):
+    when given for the printed (fiducial) profile the transform is taken from
+    it and the printed markers serve to check the projection and fit the
+    camera tilt.
     """
     prof = get_profile(profile or BASE_PROFILE)
     f_px = float(f_px) if f_px else camera_f_px()
     tilt = float(prof.tilt_deg if tilt_deg is None else tilt_deg)
-    if prof.marker_kind == "fiducial":
+    if anchor is not None and prof.marker_kind == "fiducial":
+        calib = _calibrate_anchored(frame, pose_local, f_px, prof, anchor)
+    elif prof.marker_kind == "fiducial":
         calib = _calibrate_fiducials(frame, pose_local, f_px, tilt, prof)
     else:
         found = detect_markers(frame, prof)

@@ -78,7 +78,8 @@ def _image(run_dir: Path, meta: dict):
 def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | None = None,
                  mission_dir: str | Path | None = None,
                  budget_s: float = EXEC_LIMIT_SECONDS,
-                 profile: FieldProfile | str | None = None) -> PipelineResult:
+                 profile: FieldProfile | str | None = None,
+                 anchor=None) -> PipelineResult:
     started = time.time()
     run_dir = Path(run_dir)
     mission_dir = Path(mission_dir) if mission_dir else MISSIONS_DIR
@@ -104,9 +105,10 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
         calibration: Calibration = calibrate(
             calib_img, calib_meta["pose"],
             f_px=(calib_meta.get("camera") or {}).get("f_px"),
-            profile=prof)
+            profile=prof, anchor=anchor)
     except CalibrationError as exc:
         raise PipelineError(str(exc)) from exc
+    tilt_used = float(getattr(calibration, "tilt_deg", prof.tilt_deg))
     calib_version = f"calib_{run_id}"
     write_json(run_dir / "calibration.json", {
         "calibration_version": calib_version,
@@ -128,7 +130,7 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
             dets = detect_plots(img, fid)
         for d in dets:
             loc = pixel_to_local(d.u, d.v, meta["pose"], calibration.f_px,
-                                 tilt_deg=prof.tilt_deg)
+                                 tilt_deg=tilt_used)
             if loc is None:
                 continue
             lx, ly = loc
@@ -246,11 +248,12 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
 
 def run_pipeline_safe(run_dir: str | Path, progress=None,
                       budget_s: float = EXEC_LIMIT_SECONDS,
-                      profile: FieldProfile | str | None = None) -> dict:
+                      profile: FieldProfile | str | None = None,
+                      anchor=None) -> dict:
     """Thread-friendly wrapper returning JSON-ish data and an error string."""
     try:
         result = run_pipeline(run_dir, progress=progress, budget_s=budget_s,
-                              profile=profile)
+                              profile=profile, anchor=anchor)
         return {
             "ok": True,
             "result": result,
