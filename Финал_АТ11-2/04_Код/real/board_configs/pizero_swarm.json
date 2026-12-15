@@ -1,0 +1,30 @@
+{
+    "board_type": 12,
+    "board_name": "PizeroSwarm",
+    "board_reboot" : true,
+    "gtlp_version": 1,
+    "cameras": {
+        "driver": "rtsp",
+        "main": {
+            "name": "maincamera"
+        }
+    },
+    "battery" : {
+        "voltage": {
+            "comp" : "CBoard",
+            "field" : "VoltBatt"
+        },
+        "temperature": null
+    },
+    "servo" : null,
+    "flashlight" : false,
+    "rc" : {
+        "comp" : "ManualControl",
+        "field" : "rcParachute"
+    },
+    "gnss" : ["Ublox", "Allystar"],
+    "lps" : ["USNav_module"],
+    "ranger" : false,
+    "grab" : false,
+    "cargo": true
+}

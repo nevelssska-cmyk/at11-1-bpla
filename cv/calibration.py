@@ -1,13 +1,24 @@
 """A1: camera / local-frame calibration.
 
-Pixel -> local navigation frame uses the known nadir camera model.  The
-local -> field F similarity is fitted from the four calibration markers and
-validated on two independent check points.  A direct pixel -> F homography is
-also fitted on the calibration frame and reported as a second, independent
-check of the flat-field assumption.
+Pixel -> local navigation frame uses the camera model: intrinsics, altitude
+and the tilt of the optical axis below the horizon (``tilt_deg``; 90 is the
+simulator's nadir camera, the printed-field profile supplies its own value).
+The local -> field F similarity is fitted from the four calibration markers
+and validated on two independent check points.  A direct pixel -> F
+homography is also fitted on the calibration frame and reported as a second,
+independent check of the flat-field assumption.
+
+Two marker kinds are supported:
+
+* ``colour``   - the simulator's coloured squares (CM1..CM4, CP1..CP2);
+* ``fiducial`` - the printed black/white squares (O1..O4, K1, K2).  All
+  printed markers share one pattern, so the names are resolved from geometry:
+  the four corner markers are tried in all four cyclic orders and the order
+  that places the check points K1/K2 correctly wins.
 """
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -17,6 +28,7 @@ import cv2
 import numpy as np
 
 from shared.frames import apply_similarity, similarity_from_points, transform_record
+from shared.profile import BASE_PROFILE, FieldProfile, get_profile
 from shared.world import CALIB_MARKERS, CHECK_MARKERS, HFOV, IMG_H, IMG_W
 
 
@@ -36,28 +48,66 @@ def camera_f_px(width: int = IMG_W, hfov_deg: float = HFOV) -> float:
 
 
 def pixel_to_local(u: float, v: float, pose: dict,
-                   f_px: float | None = None) -> tuple[float, float]:
-    """Pixel -> local navigation frame, given the pose in that local frame."""
-    f_px = f_px or camera_f_px()
+                   f_px: float | None = None, *,
+                   tilt_deg: float = 90.0,
+                   width: int = IMG_W, height: int = IMG_H
+                   ) -> tuple[float, float] | None:
+    """Pixel -> local horizontal frame (projection onto the floor).
+
+    ``tilt_deg`` is the angle of the optical axis below the horizon measured in
+    the drone's forward/vertical plane: 90 deg is the nadir camera, 30 deg is
+    a camera tilted 30 deg down from horizontal (the servo limit of the
+    printed-field drone).  Returns ``None`` for rays that do not reach the
+    floor (at or above the horizon).
+    """
+    f_px = f_px or camera_f_px(width)
     alt = float(pose["alt"])
     yaw = math.radians(float(pose["yaw"]))
-    rx = (u - IMG_W / 2.0) * alt / f_px
-    ry = -(v - IMG_H / 2.0) * alt / f_px
+    tau = math.radians(float(tilt_deg))
+    cx = (width - 1) / 2.0 if width == IMG_W else width / 2.0
+    cy = (height - 1) / 2.0 if height == IMG_H else height / 2.0
+    vx = u - width / 2.0
+    vy = v - height / 2.0
+    # ray in the camera plane: axis tilted tau below horizon, image-down vector
+    # rotated with it.  down component of the ray (before scaling):
+    down = math.sin(tau) * f_px + math.cos(tau) * vy
+    if down <= 1e-6:
+        return None
+    forward = math.cos(tau) * f_px - math.sin(tau) * vy
+    scale = alt / down
+    lateral = scale * vx
+    ahead = scale * forward
     # Invert the camera yaw: the image is rotated by +yaw relative to L.
-    dx = rx * math.cos(yaw) + ry * math.sin(yaw)
-    dy = -rx * math.sin(yaw) + ry * math.cos(yaw)
+    dx = lateral * math.cos(yaw) + ahead * math.sin(yaw)
+    dy = -lateral * math.sin(yaw) + ahead * math.cos(yaw)
     return float(pose["x"]) + dx, float(pose["y"]) + dy
 
 
 def local_to_pixel(x: float, y: float, pose: dict,
-                   f_px: float | None = None) -> tuple[float, float]:
-    f_px = f_px or camera_f_px()
+                   f_px: float | None = None, *,
+                   tilt_deg: float = 90.0,
+                   width: int = IMG_W, height: int = IMG_H
+                   ) -> tuple[float, float] | None:
+    """Inverse of :func:`pixel_to_local`; ``None`` when the point is behind."""
+    f_px = f_px or camera_f_px(width)
     alt = float(pose["alt"])
     yaw = math.radians(float(pose["yaw"]))
+    tau = math.radians(float(tilt_deg))
     dx, dy = x - float(pose["x"]), y - float(pose["y"])
-    rx = dx * math.cos(yaw) - dy * math.sin(yaw)
-    ry = dx * math.sin(yaw) + dy * math.cos(yaw)
-    return IMG_W / 2.0 + rx / alt * f_px, IMG_H / 2.0 - ry / alt * f_px
+    lateral = dx * math.cos(yaw) - dy * math.sin(yaw)
+    ahead = dx * math.sin(yaw) + dy * math.cos(yaw)
+    if alt <= 1e-6:
+        return None
+    k = ahead / alt
+    denom = k * math.cos(tau) + math.sin(tau)
+    if abs(denom) < 1e-9:
+        return None
+    vy = f_px * (math.cos(tau) - k * math.sin(tau)) / denom
+    down = math.sin(tau) * f_px + math.cos(tau) * vy
+    if down <= 1e-6:
+        return None
+    vx = lateral * down / alt
+    return width / 2.0 + vx, height / 2.0 + vy
 
 
 def _bgr(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -115,8 +165,9 @@ def centroid_hsv(frame: np.ndarray, colors: dict[str, tuple[int, int, int]],
     return out
 
 
-def detect_markers(frame: np.ndarray) -> dict[str, tuple[float, float]]:
-    """Find the calibration squares.
+def detect_markers(frame: np.ndarray, profile: FieldProfile | None = None
+                   ) -> dict[str, tuple[float, float]]:
+    """Find coloured calibration squares (simulator and colour-marked cards).
 
     The simulator renders the nominal RGB exactly, so a tight BGR match is the
     first choice.  A printed marker under real light never matches that closely
@@ -125,8 +176,11 @@ def detect_markers(frame: np.ndarray) -> dict[str, tuple[float, float]]:
     RGB distance because it survives brightness changes; the saturation floor
     keeps the warm-white card stock out of the mask.
     """
+    prof = get_profile(profile)
+    wanted = {**prof.calib_markers, **prof.check_markers}
+    if prof.marker_kind != "colour":
+        return {}
     found = {}
-    wanted = {**CALIB_MARKERS, **CHECK_MARKERS}
     for name, (_, _, rgb) in wanted.items():
         c = centroid(frame, _bgr(rgb))
         if c is not None:
@@ -162,8 +216,120 @@ class Calibration:
         }
 
 
+def _fit_and_check(found: dict[str, tuple[float, float]], pose_local: dict,
+                   f_px: float, tilt_deg: float, prof: FieldProfile
+                   ) -> Calibration | None:
+    """Fit L -> F on the calibration markers and measure the check residual."""
+    src_local: list[tuple[float, float]] = []
+    dst_field: list[tuple[float, float]] = []
+    for name, marker in prof.calib_markers.items():
+        x, y = float(marker[0]), float(marker[1])
+        loc = pixel_to_local(*found[name], pose_local, f_px, tilt_deg=tilt_deg)
+        if loc is None:
+            return None
+        src_local.append(loc)
+        dst_field.append((x, y))
+    transform = similarity_from_points(src_local, dst_field)
+    fit_errors: dict[str, float] = {}
+    for name, marker in prof.calib_markers.items():
+        x, y = float(marker[0]), float(marker[1])
+        loc = pixel_to_local(*found[name], pose_local, f_px, tilt_deg=tilt_deg)
+        fx, fy = apply_similarity(transform, *loc)
+        fit_errors[name] = math.hypot(fx - x, fy - y) * 1000.0
+
+    check_errors: dict[str, float] = {}
+    check_pts: dict[str, tuple[float, float]] = {}
+    for name, marker in prof.check_markers.items():
+        x, y = float(marker[0]), float(marker[1])
+        if name not in found:
+            check_errors[name] = float("inf")
+            continue
+        check_pts[name] = found[name]
+        loc = pixel_to_local(*found[name], pose_local, f_px, tilt_deg=tilt_deg)
+        if loc is None:
+            check_errors[name] = float("inf")
+            continue
+        fx, fy = apply_similarity(transform, *loc)
+        check_errors[name] = math.hypot(fx - x, fy - y) * 1000.0
+
+    homography = None
+    try:
+        names = list(prof.calib_markers)
+        src_px = np.array([found[n] for n in names], np.float32)
+        dst = np.array([[float(prof.calib_markers[n][0]), float(prof.calib_markers[n][1])]
+                        for n in names], np.float32)
+        homography = cv2.getPerspectiveTransform(src_px, dst)
+    except cv2.error:
+        homography = None
+
+    worst = max(check_errors.values()) if check_errors else float("inf")
+    return Calibration(f_px=f_px, transform=transform, homography=homography,
+                       check_errors_mm=check_errors, fit_errors_mm=fit_errors,
+                       markers={n: found[n] for n in prof.calib_markers if n in found},
+                       check_points=check_pts, worst_check_mm=worst)
+
+
+def _calibrate_fiducials(frame: np.ndarray, pose_local: dict, f_px: float,
+                         tilt_deg: float, prof: FieldProfile) -> Calibration:
+    """Resolve identical printed markers to names by fitting every cyclic order."""
+    from cv.printed import detect_fiducials
+
+    dets = detect_fiducials(frame)
+    calib_names = list(prof.calib_markers)
+    check_names = list(prof.check_markers)
+    if len(dets) < len(calib_names):
+        raise CalibrationError(
+            f"printed markers not found: need {len(calib_names)}, seen {len(dets)}")
+    # sort detections top-to-bottom, left-to-right for a stable starting order
+    dets.sort(key=lambda m: (round(m["v"] / 8.0), m["u"]))
+    best: Calibration | None = None
+    # A marker's image orientation relative to F is unknown (the local frame
+    # starts with an arbitrary heading).  The 4 corners are tried in every
+    # cyclic order; K1/K2 pick the right one.
+    for subset in itertools.combinations(range(len(dets)), 4):
+        pts = [dets[i] for i in subset]
+        rest = [dets[i] for i in range(len(dets)) if i not in subset]
+        for order in itertools.permutations(range(4)):
+            found: dict[str, tuple[float, float]] = {}
+            for name, idx in zip(calib_names, order):
+                found[name] = (float(pts[idx]["u"]), float(pts[idx]["v"]))
+            # attach the remaining detections to check points via a trial fit
+            trial = _fit_and_check(found, pose_local, f_px, tilt_deg, prof)
+            if trial is None:
+                continue
+            if rest:
+                matched: dict[str, tuple[float, float]] = {}
+                for name, marker in prof.check_markers.items():
+                    x, y = float(marker[0]), float(marker[1])
+                    best_d, best_pt = None, None
+                    for cand in rest:
+                        loc = pixel_to_local(cand["u"], cand["v"], pose_local,
+                                             f_px, tilt_deg=tilt_deg)
+                        if loc is None:
+                            continue
+                        fx, fy = apply_similarity(trial.transform, *loc)
+                        dist = math.hypot(fx - float(x), fy - float(y))
+                        if dist < 0.25 and (best_d is None or dist < best_d):
+                            best_d, best_pt = dist, (float(cand["u"]), float(cand["v"]))
+                    if best_pt is not None:
+                        matched[name] = best_pt
+                if not matched:
+                    continue
+                found.update(matched)
+                trial = _fit_and_check(found, pose_local, f_px, tilt_deg, prof)
+                if trial is None:
+                    continue
+            if best is None or trial.worst_check_mm < best.worst_check_mm:
+                best = trial
+    if best is None:
+        raise CalibrationError("printed markers could not be resolved to O1..O4 / K1,K2")
+    return best
+
+
 def calibrate(frame: np.ndarray, pose_local: dict,
-              f_px: float | None = None) -> Calibration:
+              f_px: float | None = None, *,
+              profile: FieldProfile | str | None = None,
+              tilt_deg: float | None = None) -> Calibration:
     """Fit L -> F and pixel -> F from the calibration frame.
 
     ``pose_local`` is the camera pose in the local navigation frame.  ``f_px``
@@ -171,52 +337,22 @@ def calibrate(frame: np.ndarray, pose_local: dict,
     its intrinsic calibration, otherwise every pixel-to-metre conversion is
     scaled by the ratio of the real and nominal fields of view.
     """
+    prof = get_profile(profile or BASE_PROFILE)
     f_px = float(f_px) if f_px else camera_f_px()
-    found = detect_markers(frame)
-    missing = [k for k in CALIB_MARKERS if k not in found]
-    if missing:
-        raise CalibrationError(f"calibration markers not found: {missing}")
-
-    src_local: list[tuple[float, float]] = []
-    dst_field: list[tuple[float, float]] = []
-    fit_errors: dict[str, float] = {}
-    for name, (x, y, _rgb) in CALIB_MARKERS.items():
-        u, v = found[name]
-        lx, ly = pixel_to_local(u, v, pose_local, f_px)
-        src_local.append((lx, ly))
-        dst_field.append((x, y))
-    transform = similarity_from_points(src_local, dst_field)
-    for name, (x, y, _rgb) in CALIB_MARKERS.items():
-        lx, ly = pixel_to_local(*found[name], pose_local, f_px)
-        fx, fy = apply_similarity(transform, lx, ly)
-        fit_errors[name] = math.hypot(fx - x, fy - y) * 1000.0
-
-    check_errors: dict[str, float] = {}
-    check_pts: dict[str, tuple[float, float]] = {}
-    for name, (x, y, _rgb) in CHECK_MARKERS.items():
-        if name not in found:
-            check_errors[name] = float("inf")
-            continue
-        check_pts[name] = found[name]
-        lx, ly = pixel_to_local(*found[name], pose_local, f_px)
-        fx, fy = apply_similarity(transform, lx, ly)
-        check_errors[name] = math.hypot(fx - x, fy - y) * 1000.0
-
-    homography = None
-    try:
-        src_px = np.array([found[n] for n in CALIB_MARKERS], np.float32)
-        dst = np.array([[CALIB_MARKERS[n][0], CALIB_MARKERS[n][1]]
-                        for n in CALIB_MARKERS], np.float32)
-        homography = cv2.getPerspectiveTransform(src_px, dst)
-    except cv2.error:
-        homography = None
-
-    worst = max(check_errors.values()) if check_errors else float("inf")
+    tilt = float(prof.tilt_deg if tilt_deg is None else tilt_deg)
+    if prof.marker_kind == "fiducial":
+        calib = _calibrate_fiducials(frame, pose_local, f_px, tilt, prof)
+    else:
+        found = detect_markers(frame, prof)
+        missing = [k for k in prof.calib_markers if k not in found]
+        if missing:
+            raise CalibrationError(f"calibration markers not found: {missing}")
+        calib = _fit_and_check(found, pose_local, f_px, tilt, prof)
+        if calib is None:
+            raise CalibrationError("calibration markers project above the horizon")
+    worst = calib.worst_check_mm
     if worst > MAX_CHECK_ERROR_MM:
         raise CalibrationError(
             f"контрольные точки вне допуска: худшая {worst:.1f} мм "
             f"при пределе {MAX_CHECK_ERROR_MM:.0f} мм; нужна повторная разведка")
-    return Calibration(f_px=f_px, transform=transform, homography=homography,
-                       check_errors_mm=check_errors, fit_errors_mm=fit_errors,
-                       markers=found, check_points=check_pts,
-                       worst_check_mm=worst)
+    return calib

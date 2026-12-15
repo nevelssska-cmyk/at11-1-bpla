@@ -27,6 +27,7 @@ from shared.contracts import (
     iso, parse_iso, read_json, utc_now, write_json,
 )
 from shared.frames import apply_similarity
+from shared.profile import BASE_PROFILE, FieldProfile, get_profile
 from shared.world import EXEC_LIMIT_SECONDS, HOME, NO_FLY
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -76,10 +77,12 @@ def _image(run_dir: Path, meta: dict):
 
 def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | None = None,
                  mission_dir: str | Path | None = None,
-                 budget_s: float = EXEC_LIMIT_SECONDS) -> PipelineResult:
+                 budget_s: float = EXEC_LIMIT_SECONDS,
+                 profile: FieldProfile | str | None = None) -> PipelineResult:
     started = time.time()
     run_dir = Path(run_dir)
     mission_dir = Path(mission_dir) if mission_dir else MISSIONS_DIR
+    prof = get_profile(profile or BASE_PROFILE)
     mission_dir.mkdir(parents=True, exist_ok=True)
 
     _progress(progress, "загрузка разведданных", 0.02)
@@ -100,7 +103,8 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
     try:
         calibration: Calibration = calibrate(
             calib_img, calib_meta["pose"],
-            f_px=(calib_meta.get("camera") or {}).get("f_px"))
+            f_px=(calib_meta.get("camera") or {}).get("f_px"),
+            profile=prof)
     except CalibrationError as exc:
         raise PipelineError(str(exc)) from exc
     calib_version = f"calib_{run_id}"
@@ -117,9 +121,17 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
         _progress(progress, f"детекция {fid}", 0.10 + 0.65 * i / total)
         meta = _frame_meta(run_dir, fid)
         img = _image(run_dir, meta)
-        dets = detect_plots(img, fid)
+        if prof.marker_kind == "fiducial":
+            from cv.printed import detect_printed_plots
+            dets = detect_printed_plots(img, fid, prof.mark_classes)
+        else:
+            dets = detect_plots(img, fid)
         for d in dets:
-            lx, ly = pixel_to_local(d.u, d.v, meta["pose"], calibration.f_px)
+            loc = pixel_to_local(d.u, d.v, meta["pose"], calibration.f_px,
+                                 tilt_deg=prof.tilt_deg)
+            if loc is None:
+                continue
+            lx, ly = loc
             d.x, d.y = apply_similarity(calibration.transform, lx, ly)
             all_detections.append(d)
             detection_rows.append({
@@ -141,12 +153,16 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
                         for fid in frame_ids), default=utc_now())
     obs_map = observation_map(observations, run_id, calib_version,
                               calibration=calibration.as_dict(),
-                              created_at=parse_iso(run.get("started_at", iso())))
+                              created_at=parse_iso(run.get("started_at", iso())),
+                              field_w=prof.field_w, field_h=prof.field_h,
+                              forbidden=list(prof.no_fly))
     write_json(run_dir / "observation_map.json", obs_map)
 
     _progress(progress, "построение миссии", 0.88)
     mission, rejected = build_mission(observations, run_id, calib_version,
                                       last_frame_at=last_capture,
+                                      forbidden=list(prof.no_fly),
+                                      field_w=prof.field_w, field_h=prof.field_h,
                                       recon_error_m=calibration.worst_check_mm / 1000.0)
     full_mission = mission
     mission_path = mission_dir / f"{mission['mission_id']}.json"
@@ -161,14 +177,15 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
                 "expanded_forbidden": [], "valid": False,
                 "budget_s": round(float(budget_s), 1)}
     if mission["targets"]:
-        planning = plan(executor_start, mission["targets"], forbidden=NO_FLY,
-                        max_time=budget_s)
+        planning = plan(executor_start, mission["targets"],
+                        forbidden=list(prof.no_fly), max_time=budget_s,
+                        field_w=prof.field_w, field_h=prof.field_h)
         mission = apply_subset(full_mission, planning, budget_s)
         write_json(run_dir / "mission_candidate.json", mission)
         write_json(run_dir / "plan.json", planning)
     write_json(mission_path, mission)
 
-    errors = validate_mission(mission)
+    errors = validate_mission(mission, field_w=prof.field_w, field_h=prof.field_h)
     if not mission["targets"]:
         errors.append("no_targets_in_mission")
     if mission["targets"] and not planning.get("valid"):
@@ -192,6 +209,7 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
         "partial": partial,
         "budget_s": round(float(budget_s), 1),
         "validation_errors": errors,
+        "profile": prof.name,
         "calibration_version": calib_version,
         "calibration": calibration.as_dict(),
         "counts": {
@@ -227,10 +245,12 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
 
 
 def run_pipeline_safe(run_dir: str | Path, progress=None,
-                      budget_s: float = EXEC_LIMIT_SECONDS) -> dict:
+                      budget_s: float = EXEC_LIMIT_SECONDS,
+                      profile: FieldProfile | str | None = None) -> dict:
     """Thread-friendly wrapper returning JSON-ish data and an error string."""
     try:
-        result = run_pipeline(run_dir, progress=progress, budget_s=budget_s)
+        result = run_pipeline(run_dir, progress=progress, budget_s=budget_s,
+                              profile=profile)
         return {
             "ok": True,
             "result": result,

@@ -1,0 +1,86 @@
+{
+    "board_type": 23,
+    "board_name": "Pioneer Mini 2",
+    "board_reboot" : false,
+    "gtlp_version": 2,
+    "cameras": {
+        "driver": "gstreamer",
+        "main": {
+            "name": "maincamera",
+            "resolutions": [
+                {
+                    "width": 1080,
+                    "height": 720,
+                    "fps": 30,
+                    "program": true,
+                    "recordable": false
+                },
+                {
+                    "width": 3840,
+                    "height": 2160,
+                    "fps": 30,
+                    "program": false,
+                    "recordable": true
+                },
+                {
+                    "width": 2560,
+                    "height": 1440,
+                    "fps": 30,
+                    "program": false,
+                    "recordable": true
+                },
+                {
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30,
+                    "program": false,
+                    "recordable": true
+                },
+                {
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30,
+                    "program": false,
+                    "recordable": true
+                }
+            ],
+            "record_device": 41
+        },
+        "opt" : {
+            "name": "optcamera",
+            "resolutions": [{
+                "width": 1280,
+                "height": 800,
+                "fps": 60,
+                "program": true,
+                "recordable": true
+            }],
+            "record_device": 46
+        },
+        "recorder": true
+    },
+    "battery" : {
+        "voltage": {
+            "comp" : "SensorMonitor",
+            "field" : "voltage"
+        },
+        "temperature": {
+            "comp" : "Battery",
+            "field" : "temperature"
+        }
+    },
+    "servo" : {
+        "min": -80,
+        "max": 30
+    },
+    "flashlight" : false,
+    "rc" : {
+        "comp" : "SmartBoard",
+        "field" : "rcChan"
+    },
+    "gnss" : ["Allystar"],
+    "lps" : ["LpsMonitor", "USNav_module"],
+    "ranger" : true,
+    "grab" : true,
+    "cargo": false
+}

@@ -72,19 +72,22 @@ def _find_leg(a, b, expanded, detour_points):
     return best
 
 
-def _route_geometry(forbidden: list[tuple[float, float]]):
+def _route_geometry(forbidden: list[tuple[float, float]],
+                    field_w: float = FIELD_W, field_h: float = FIELD_H):
     expanded = expand_polygon(forbidden, FORBIDDEN_EXPANSION)
     margin = FLIGHT_FIELD_MARGIN
     # A bypass waypoint needs to be reachable by the drone and clear of the
     # expanded zone rather than touching a vertex of that zone.
     detour = [(x, y) for x, y in expand_polygon(forbidden, FORBIDDEN_EXPANSION + 0.02)
-              if margin <= x <= FIELD_W - margin and margin <= y <= FIELD_H - margin]
+              if margin <= x <= field_w - margin and margin <= y <= field_h - margin]
     return expanded, detour
 
 
 def safe_leg(start: tuple[float, float], end: tuple[float, float],
-             forbidden: list[tuple[float, float]]) -> list[tuple[float, float]] | None:
-    return _find_leg(start, end, *_route_geometry(forbidden))
+             forbidden: list[tuple[float, float]], *,
+             field_w: float = FIELD_W,
+             field_h: float = FIELD_H) -> list[tuple[float, float]] | None:
+    return _find_leg(start, end, *_route_geometry(forbidden, field_w, field_h))
 
 
 def _route_for_order(order, start, expanded, detour_points):
@@ -198,9 +201,10 @@ def _method_results(targets, start, expanded, detour, speed=SPEED_LIMIT):
 def plan(start: tuple[float, float], targets: list[dict],
          forbidden: list[tuple[float, float]] | None = None,
          speed: float = SPEED_LIMIT,
-         max_time: float = EXEC_LIMIT_SECONDS) -> dict:
+         max_time: float = EXEC_LIMIT_SECONDS, *,
+         field_w: float = FIELD_W, field_h: float = FIELD_H) -> dict:
     forbidden = forbidden or NO_FLY
-    expanded, detour = _route_geometry(forbidden)
+    expanded, detour = _route_geometry(forbidden, field_w, field_h)
     remaining = [dict(t) for t in targets]
     skipped: list[dict] = []
     comparison: list[dict] = []

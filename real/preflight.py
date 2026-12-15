@@ -49,9 +49,20 @@ def run_preflight(backend: DroneBackend, *, frames: int = 8,
             "alt_m": round(snap.pose.alt_m, 3)},
     }
     check("состояние полёта", snap.fly_state != "unknown", snap.fly_state)
-    check("навигация", snap.nav_status in {"ok", "low"}, snap.nav_status)
+    # OPT on a real Pioneer Mini 2 initialises in flight: on the ground there
+    # is no fix and no navigation status yet.  Those two checks are therefore
+    # warnings on the ground; the take-off itself verifies the fix (the
+    # adapter refuses to fly if the frame at the pad does not match align).
+    on_ground = snap.fly_state in {"land", "armed"}
+    nav_ok = snap.nav_status in {"ok", "low"}
+    check("навигация", nav_ok, snap.nav_status
+          + (" (на земле OPT ещё не стартовал — проверится при взлёте)"
+             if on_ground and not nav_ok else ""),
+          required=not on_ground)
     check("позиция", snap.pose is not None,
-          f"возраст {snap.age_s:.2f} с")
+          f"возраст {snap.age_s:.2f} с" if snap.pose is not None
+          else "на земле OPT не отдаёт координаты — проверится при взлёте",
+          required=not on_ground)
 
     ages: list[float] = []
     for _ in range(20):

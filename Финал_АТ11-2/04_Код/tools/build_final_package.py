@@ -32,6 +32,8 @@ DOCUMENTS = [
     "11_bench_checklist.md",
     "12_real_flight_report.md",
     "13_novice_checklist.md",
+    "15_final_field_3x3.md",
+    "16_field_manual.md",
     "Протокол_финальных_испытаний_Ф1-Ф6_АТ11-2.docx",
     "Лист_заказчика_АТ11-2.docx",
     "Схема_координаты_и_бюджет_АТ11-2.docx",
@@ -161,7 +163,7 @@ python -m venv .venv
 Без окна:
 
 ```powershell
-.\\.venv\\Scripts\\python -m pytest tests -q          # 62 passed
+.\\.venv\\Scripts\\python -m pytest tests -q          # 85 passed
 .\\.venv\\Scripts\\python app.py --selftest           # selftest: OK
 .\\.venv\\Scripts\\python app.py --tests              # C1–C8, 8/8 PASS
 .\\.venv\\Scripts\\python app.py --final              # Ф1–Ф6, 6/6 PASS
@@ -174,19 +176,19 @@ python -m venv .venv
 окружение Python 3.12 (SDK не ставится в 3.13) и бортовой сторож.
 
 ```powershell
-.venv312/Scripts/python run_real.py preflight
-.venv312/Scripts/python run_real.py align --point 0.95 1.70 --heading 0
-.\.venv312\Scripts\python run_real.py drift --watchdog 10.42.0.1
-.venv312/Scripts/python run_real.py demo --watchdog 10.42.0.1
-
-# USB-кабель: дрон 10.42.1.1, только наземные проверки
-.venv312/Scripts/python run_real.py preflight --tcp 10.42.1.1:20556
+.venv312/Scripts/python run_real.py field --profile final_3x3
+.venv312/Scripts/python run_real.py link --to recon
+.venv312/Scripts/python run_real.py preflight --role recon --profile final_3x3
+.venv312/Scripts/python run_real.py phase --profile final_3x3   # разведка → CV → исполнитель
 ```
 
-Порядок, калибровка камеры, эксперимент с дрейфом OPT, проверка failsafe и
-ограничения — в `01_Документы/REAL_DEMO.md`. Реальных полётов на момент
-сборки пакета не выполнялось: лётных чисел в отчёте нет, и они не подменяют
-числа симулятора.
+Печатное поле 3×3 (`data/real_field/final_3x3.json`), реестр бортов
+`state/drones.json` (две роли, один ноутбук), метки классов — кубики 3 см
+(A красный, B синий, U зелёный). Пошаговая инструкция для поля —
+`01_Документы/16_field_manual.md`, геометрия поля — `15_final_field_3x3.md`,
+общие сведения — `REAL_DEMO.md`. Реальных полётов на момент сборки пакета
+не выполнялось: лётных чисел в отчёте нет, и они не подменяют числа
+симулятора.
 
 ## Результаты
 

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 from cv.planner import plan, safe_leg
 from cv.validator import operation_gate, validate_mission
+from shared.profile import BASE_PROFILE, FieldProfile, get_profile
 from shared.contracts import iso, parse_iso, read_json, utc_now, write_json
 from shared.frames import LocalFrame
 from shared.journal import ActionRegistry, Journal
@@ -82,8 +83,10 @@ class ExecutorRun:
                  faults: dict | None = None,
                  known_calibrations: set[str] | None = None, *,
                  start: tuple[float, float] = HOME,
-                 navigation_source=None):
+                 navigation_source=None,
+                 profile: FieldProfile | str | None = None):
         self.drone = drone
+        self.profile = get_profile(profile or BASE_PROFILE)
         # Power-on interlock: the payload channel is forced off before the
         # mission file is even read.  A rejected file must not leave a
         # previously lit indicator on.
@@ -169,7 +172,8 @@ class ExecutorRun:
             self._fail(f"не удалось прочитать миссию: {exc}")
             return
         self.validation_errors = validate_mission(
-            self.mission, known_calibrations=self.known_calibrations)
+            self.mission, known_calibrations=self.known_calibrations,
+            field_w=self.profile.field_w, field_h=self.profile.field_h)
         if self.validation_errors:
             self._fail("миссия не прошла проверку: " + ", ".join(self.validation_errors))
             return
@@ -178,7 +182,9 @@ class ExecutorRun:
             self.budget_s = float(self.mission["budget_s"])
         try:
             self.plan = plan(self.start, self.mission["targets"],
-                             forbidden=_zone_vertices(self.mission))
+                             forbidden=_zone_vertices(self.mission),
+                             field_w=self.profile.field_w,
+                             field_h=self.profile.field_h)
         except Exception as exc:
             self._fail(f"планировщик: {exc}")
             return
@@ -245,7 +251,9 @@ class ExecutorRun:
             return False
         if self.mission_expiry is not None and utc_now() > self.mission_expiry:
             return False
-        return not validate_mission(self.mission, check_checksum=False)
+        return not validate_mission(self.mission, check_checksum=False,
+                                    field_w=self.profile.field_w,
+                                    field_h=self.profile.field_h)
 
     def _localization_fresh(self) -> bool:
         return self.localization_age_s <= LOCALIZATION_TIMEOUT_S

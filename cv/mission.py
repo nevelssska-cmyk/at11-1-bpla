@@ -19,16 +19,20 @@ from shared.world import (
 
 def observation_map(observations: list[Observation], run_id: str,
                     calibration_version: str, calibration: dict | None = None,
-                    created_at: datetime | None = None) -> dict:
+                    created_at: datetime | None = None, *,
+                    field_w: float = FIELD_W, field_h: float = FIELD_H,
+                    forbidden: list[tuple[float, float]] | None = None) -> dict:
+    zone = list(forbidden) if forbidden else list(NO_FLY)
     return {
         "run_id": run_id,
         "created_at": iso(created_at),
         "calibration_version": calibration_version,
         "coordinate_frame": "F",
         "units": "m",
+        "field": {"width_m": float(field_w), "height_m": float(field_h)},
         "objects": [o.as_dict() for o in observations],
         "forbidden": [{"zone_id": "NFZ-1",
-                       "vertices": [{"x": x, "y": y} for x, y in NO_FLY]}],
+                       "vertices": [{"x": x, "y": y} for x, y in zone]}],
         "calibration": calibration or {},
         "warning": "observation map; contains B/U and forbidden-zone objects",
     }
@@ -39,7 +43,8 @@ def build_mission(observations: list[Observation], run_id: str,
                   created_at: datetime | None = None,
                   forbidden: list[tuple[float, float]] | None = None,
                   mission_id: str | None = None,
-                  recon_error_m: float | None = None) -> tuple[dict, list[dict]]:
+                  recon_error_m: float | None = None, *,
+                  field_w: float = FIELD_W, field_h: float = FIELD_H) -> tuple[dict, list[dict]]:
     """Return (mission document, rejected candidates with reasons).
 
     ``recon_error_m`` is the measured calibration residual (worst independent
@@ -65,7 +70,7 @@ def build_mission(observations: list[Observation], run_id: str,
         error = max(RECON_ERROR, calibration_residual + obs.spread_m)
         # Temporary IDs; final IDs are assigned after filtering.
         target = Target("pending", "pending", obs.klass, Point(obs.x, obs.y), error)
-        reasons = validate_target(target, zones)
+        reasons = validate_target(target, zones, field_w=field_w, field_h=field_h)
         if reasons:
             rejected.append({"object_id": obs.oid, "class": obs.klass,
                              "x": obs.x, "y": obs.y,
@@ -99,7 +104,7 @@ def build_mission(observations: list[Observation], run_id: str,
         "valid_until": iso(valid_until),
         "calibration_version": calibration_version,
         "source_run_id": run_id,
-        "field": {"width_m": FIELD_W, "height_m": FIELD_H},
+        "field": {"width_m": float(field_w), "height_m": float(field_h)},
         "targets": targets,
         "forbidden": [{"zone_id": "NFZ-1",
                        "vertices": [{"x": x, "y": y} for x, y in forbidden]}],

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from shared.contracts import file_sha256, iso, new_id, utc_now, write_json
 from shared.frames import LocalFrame
+from shared.profile import BASE_PROFILE, FieldProfile, get_profile
 from shared.world import (
     ALT_MAX, ALT_MIN, ALT_NOMINAL, CALIB_MARKERS, CHECK_MARKERS, FIELD_H, FIELD_W,
     HFOV, HOME, IMG_H, IMG_W, RECON_LIMIT_SECONDS, SPEED_LIMIT,
@@ -34,10 +35,19 @@ XS = tuple(0.9 + 0.6 * i for i in range(RECON_COLUMNS))
 CALIB_POINT = (0.8, 0.8)
 
 
-def scan_path_f() -> list[tuple[float, float]]:
+def scan_path_f(profile: FieldProfile | str | None = None) -> list[tuple[float, float]]:
+    prof = get_profile(profile)
+    if prof.scan_path:
+        return [tuple(p) for p in prof.scan_path]
+    if prof.name == "base":
+        lanes = LANES_Y
+        columns = tuple(0.9 + 0.6 * i for i in range(RECON_COLUMNS))
+    else:
+        lanes = prof.lanes_y or LANES_Y
+        columns = prof.columns_x or XS
     path: list[tuple[float, float]] = []
-    for i, y in enumerate(LANES_Y):
-        lane = XS if i % 2 == 0 else tuple(reversed(XS))
+    for i, y in enumerate(lanes):
+        lane = tuple(columns) if i % 2 == 0 else tuple(reversed(columns))
         path.extend((x, y) for x in lane)
     return path
 
@@ -47,13 +57,18 @@ class ReconRun:
                  frame: LocalFrame | None = None,
                  set_calibration=None, *, start: tuple[float, float] = HOME,
                  executor_start: tuple[float, float] = HOME,
-                 camera_info: dict | None = None):
+                 camera_info: dict | None = None,
+                 profile: FieldProfile | str | None = None):
         self.drone = drone
         self.grabber = grabber
         self.frame = frame or LocalFrame.from_spec("L_recon")
         # A real camera reports its measured intrinsics here; ``None`` keeps the
         # simulator's nominal nadir model.
         self.camera_info = dict(camera_info or {})
+        self.profile = get_profile(profile or BASE_PROFILE)
+        self.alt_nominal = float(self.profile.alt_nominal)
+        self.calib_alt = (float(self.profile.calib_alt)
+                          if self.profile.calib_alt is not None else self.alt_nominal)
         self.start = start
         self.home_l = self.frame.to_local(*start)
         self.executor_start = executor_start
@@ -63,8 +78,8 @@ class ReconRun:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
 
         self.run_id = self.run_dir.name
-        self.path_l = [self.frame.to_local(x, y) for x, y in scan_path_f()]
-        self.calib_l = self.frame.to_local(*CALIB_POINT)
+        self.path_l = [self.frame.to_local(x, y) for x, y in scan_path_f(self.profile)]
+        self.calib_l = self.frame.to_local(*self.profile.calib_point)
 
         self.phase = "to_calib"
         self.index = 0
@@ -104,12 +119,12 @@ class ReconRun:
         }.get(self.phase, self.phase)
 
     def _goto_calib(self) -> None:
-        self.drone.goto(*self.frame.to_field(*self.calib_l), ALT_NOMINAL)
+        self.drone.goto(*self.frame.to_field(*self.calib_l), self.calib_alt)
 
     def _goto_waypoint(self) -> None:
         lx, ly = self.path_l[self.index]
         fx, fy = self.frame.to_field(lx, ly)
-        self.drone.goto(fx, fy, ALT_NOMINAL)
+        self.drone.goto(fx, fy, self.alt_nominal)
 
     def _arm(self, frame_id: str) -> None:
         pose_f = {"x": self.drone.x, "y": self.drone.y,
@@ -137,7 +152,8 @@ class ReconRun:
     def _camera_meta(self) -> dict:
         """Per-frame camera descriptor, nominal unless a real camera is used."""
         info = {"hfov_deg": HFOV, "width": IMG_W, "height": IMG_H,
-                "mount": "nadir, fixed, no gimbal"}
+                "mount": "nadir, fixed, no gimbal",
+                "tilt_deg": self.profile.tilt_deg}
         info.update(self.camera_info)
         return info
 
@@ -170,7 +186,7 @@ class ReconRun:
             self._goto_waypoint()
         else:
             self.phase = "to_home"
-            self.drone.goto(*self.frame.to_field(*self.home_l), ALT_NOMINAL)
+            self.drone.goto(*self.frame.to_field(*self.home_l), self.alt_nominal)
 
     def _fail(self, message: str) -> None:
         self.set_calibration(False)
@@ -185,20 +201,26 @@ class ReconRun:
             "run_id": self.run_id,
             "scenario": "recon",
             "generator": "sim/recon.py",
-            "field": {"width_m": FIELD_W, "height_m": FIELD_H, "frame": "F"},
+            "profile": self.profile.name,
+            "field": {"width_m": self.profile.field_w, "height_m": self.profile.field_h,
+                      "frame": "F"},
             "camera": {"hfov_deg": HFOV, "resolution": [IMG_W, IMG_H],
-                       "mount": "nadir fixed", "alt_nominal_m": ALT_NOMINAL,
+                       "mount": "nadir fixed", "alt_nominal_m": self.alt_nominal,
+                       "tilt_deg": self.profile.tilt_deg,
                        "alt_corridor_m": [ALT_MIN, ALT_MAX]},
             "motion": {"speed_m_s": SPEED_LIMIT,
-                       "pattern": "snake, 3 lanes x 8 stations",
-                       "lane_y_m": list(LANES_Y)},
+                       "pattern": f"snake, {len(self.profile.lanes_y) or len(LANES_Y)} lanes x "
+                                  f"{len(self.path_l)} stations",
+                       "lane_y_m": list(self.profile.lanes_y or LANES_Y)},
             "local_frame": self.frame.name,
             "start_f": dict(zip(("x", "y"), self.start)),
             "executor_start_f": dict(zip(("x", "y"), self.executor_start)),
             "calibration": {
                 "calib_id": f"calib_{self.run_id}",
-                "markers": {k: {"x": v[0], "y": v[1]} for k, v in CALIB_MARKERS.items()},
-                "check_points": {k: {"x": v[0], "y": v[1]} for k, v in CHECK_MARKERS.items()},
+                "markers": {k: {"x": v[0], "y": v[1]}
+                            for k, v in self.profile.calib_markers.items()},
+                "check_points": {k: {"x": v[0], "y": v[1]}
+                                 for k, v in self.profile.check_markers.items()},
                 "note": "markers and check points are visible in frames/calib.png",
             },
             "frames": self.frame_ids,

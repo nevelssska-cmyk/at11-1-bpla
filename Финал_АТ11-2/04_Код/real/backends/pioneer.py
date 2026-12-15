@@ -56,11 +56,12 @@ class PioneerBackend:
 
     def __init__(self, tcp: str = "10.42.0.1:20556", camera: bool = True,
                  camera_ip: str | None = None,
-                 logger=print, **_: object):
+                 logger=print, gimbal_hook=None, **_: object):
         self.tcp = tcp
         self.camera_ip = camera_address(tcp, camera_ip)
         self.want_camera = bool(camera)
         self.logger = logger
+        self._gimbal_hook = gimbal_hook
         self._sdk = None
         self._camera = None
         self._stop = threading.Event()
@@ -201,32 +202,32 @@ class PioneerBackend:
             self.logger(f"[pioneer] LED: {exc}")
 
     def set_gimbal(self, pitch_deg: float) -> bool:
-        """Best-effort: the servo API differs between board revisions."""
-        if self._sdk is None:
-            return False
-        candidates = ("set_gimbal_angle", "set_camera_angle",
-                      "set_servo_angle", "set_servo_camera_angle")
-        for attr in candidates:
-            fn = getattr(self._sdk, attr, None)
-            if callable(fn):
-                try:
-                    with self._lock:
-                        fn(float(pitch_deg))
-                    self._gimbal_ok = True
-                    return True
-                except Exception:
-                    continue
-        try:  # pragma: no cover - hardware only
-            from pioneer_sdk2 import ServoCamera
-            servo = ServoCamera()
-            for attr in ("set_angle", "set_pitch_angle", "set_pitch"):
-                fn = getattr(servo, attr, None)
+        """Move the camera servo.
+
+        The servo daemon listens on a unix socket on the board only, so a
+        laptop reaches it through ``gimbal_hook`` (SSH, see ``real.remote``).
+        The SDK attributes are tried first for boards that expose one.
+        """
+        if self._sdk is not None:
+            candidates = ("set_gimbal_angle", "set_camera_angle",
+                          "set_servo_angle", "set_servo_camera_angle")
+            for attr in candidates:
+                fn = getattr(self._sdk, attr, None)
                 if callable(fn):
-                    fn(float(pitch_deg))
-                    self._gimbal_ok = True
-                    return True
-        except Exception:
-            pass
+                    try:
+                        with self._lock:
+                            fn(float(pitch_deg))
+                        self._gimbal_ok = True
+                        return True
+                    except Exception:
+                        continue
+        if callable(self._gimbal_hook):
+            try:
+                ok = bool(self._gimbal_hook(float(pitch_deg)))
+                self._gimbal_ok = ok
+                return ok
+            except Exception as exc:  # pragma: no cover - hardware only
+                self.logger(f"[pioneer] сервокамера: {exc}")
         self._gimbal_ok = False
         return False
 

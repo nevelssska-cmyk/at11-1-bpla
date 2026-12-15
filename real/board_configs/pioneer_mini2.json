@@ -1,0 +1,44 @@
+{
+  "board_type": 23,
+  "board_name": "Pioneer Mini 2",
+  "board_reboot": false,
+  "gtlp_version": 2,
+  "cameras": {
+    "driver": "rtsp",
+    "main": {
+      "name": "maincamera"
+    },
+    "opt": {
+      "name": "optcamera"
+    }
+  },
+  "battery": {
+    "voltage": {
+      "comp": "SensorMonitor",
+      "field": "voltage"
+    },
+    "temperature": {
+      "comp": "Battery",
+      "field": "temperature"
+    }
+  },
+  "servo": {
+    "min": -80,
+    "max": 30
+  },
+  "flashlight": false,
+  "rc": {
+    "comp": "SmartBoard",
+    "field": "rcChan"
+  },
+  "gnss": [
+    "Allystar"
+  ],
+  "lps": [
+    "LpsMonitor",
+    "USNav_module"
+  ],
+  "ranger": true,
+  "grab": true,
+  "cargo": false
+}

@@ -67,7 +67,8 @@ def distance_to_polygon_poly(p: Point, poly: Polygon) -> float:
     return distance_to_polygon(p.x, p.y, [(v.x, v.y) for v in poly.vertices])
 
 
-def validate_polygon(poly: Polygon) -> list[str]:
+def validate_polygon(poly: Polygon, *, field_w: float = FIELD_W,
+                     field_h: float = FIELD_H) -> list[str]:
     errors = []
     if not poly.zone_id:
         errors.append("missing_zone_id")
@@ -80,19 +81,20 @@ def validate_polygon(poly: Polygon) -> list[str]:
     if not polygon_is_simple(pts):
         errors.append("zone_self_intersecting")
     for x, y in pts:
-        if not (0 <= x <= FIELD_W and 0 <= y <= FIELD_H):
+        if not (0 <= x <= field_w and 0 <= y <= field_h):
             errors.append("zone_outside_field_F")
             break
     return errors
 
 
-def validate_target(t: Target, forbidden: Iterable[Polygon]) -> list[str]:
+def validate_target(t: Target, forbidden: Iterable[Polygon], *,
+                    field_w: float = FIELD_W, field_h: float = FIELD_H) -> list[str]:
     errors = []
     if not t.target_id or not t.action_id:
         errors.append("missing_unique_ids")
     if t.klass != "A":
         errors.append("class_not_permitted")
-    if not (0 <= t.point.x <= FIELD_W and 0 <= t.point.y <= FIELD_H):
+    if not (0 <= t.point.x <= field_w and 0 <= t.point.y <= field_h):
         errors.append("outside_field_F")
     if t.position_error_m < 0 or t.position_error_m > MAX_RECON_ERROR:
         errors.append("position_error_out_of_limit")
@@ -170,7 +172,9 @@ def _zone_from_dict(item: dict) -> Polygon:
 
 def validate_mission(data: dict, now: datetime | None = None,
                      check_checksum: bool = True,
-                     known_calibrations: set[str] | None = None) -> list[str]:
+                     known_calibrations: set[str] | None = None, *,
+                     field_w: float = FIELD_W,
+                     field_h: float = FIELD_H) -> list[str]:
     errors = validate_map_header(data, now, known_calibrations=known_calibrations)
     if check_checksum and not verify_checksum(data):
         errors.append("checksum_mismatch")
@@ -181,7 +185,7 @@ def validate_mission(data: dict, now: datetime | None = None,
         except (KeyError, TypeError, ValueError):
             errors.append("invalid_forbidden_zone")
             continue
-        errors.extend(validate_polygon(zone))
+        errors.extend(validate_polygon(zone, field_w=field_w, field_h=field_h))
         zones.append(zone)
     targets = []
     for item in data.get("targets", []) or []:
@@ -190,7 +194,8 @@ def validate_mission(data: dict, now: datetime | None = None,
         except (KeyError, TypeError, ValueError):
             errors.append("invalid_target_entry")
             continue
-        errors.extend(validate_target(target, zones))
+        errors.extend(validate_target(target, zones,
+                                      field_w=field_w, field_h=field_h))
         targets.append(target)
     errors.extend(duplicate_ids(targets))
     if not targets:

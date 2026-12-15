@@ -31,6 +31,8 @@ from pathlib import Path
 
 from cv.pipeline import run_pipeline_safe
 from real.align import compute_frame, load as load_align, save as save_align
+from real import fleet
+from real import link as wifi_link
 from real.backends import make_backend
 from real.calib_camera import CALIB_DIR, INTRINSICS_PATH, capture, load_intrinsics, solve
 from real.drift import run_drift
@@ -41,6 +43,7 @@ from real.preflight import run_preflight
 from real.safety import SafetySupervisor
 from shared.contracts import new_id, write_json
 from shared.frames import LocalFrame
+from shared.profile import BASE_PROFILE, PROFILES, FieldProfile, get_profile
 from shared.world import ALT_NOMINAL, EXEC_LIMIT_SECONDS, IMG_H, IMG_W
 from sim.executor import ExecutorRun
 from sim.recon import ReconRun
@@ -58,18 +61,31 @@ FALLBACK_STARTS = {"recon": (0.95, 1.70), "executor": (3.00, 2.00)}
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
+def _profile(args) -> FieldProfile:
+    return get_profile(getattr(args, "profile", None) or BASE_PROFILE)
+
+
 def _starts(args) -> tuple[tuple[float, float], tuple[float, float]]:
     """Take-off points in F.
 
     ``data/layout.json`` is deliberately **not** read here: it is a simulator
     artefact that is regenerated on every run, and a stale copy would move the
-    real take-off point without anyone noticing.  The defaults are the ones
-    printed on the floor for ``final_a``; anything else must be typed.
+    real take-off point without anyone noticing.  The defaults come from the
+    selected field profile (``--profile``); anything else must be typed.
+
+    For the printed field the legacy points were scaled proportionally:
+    recon (0.95, 1.70) -> (0.475, 1.275), exec (3.00, 2.00) -> (1.500, 1.500).
     """
-    starts = dict(FALLBACK_STARTS)
-    recon = tuple(args.start) if args.start else starts["recon"]
-    executor = tuple(args.exec_start) if args.exec_start else starts["executor"]
+    prof = _profile(args)
+    defaults = dict(FALLBACK_STARTS)
+    defaults.update(getattr(prof, "starts", {}) or {})
+    recon = tuple(args.start) if args.start else tuple(defaults["recon"])
+    executor = tuple(args.exec_start) if args.exec_start else tuple(defaults["executor"])
     return recon, executor
+
+
+def _role(args) -> str | None:
+    return getattr(args, "role", None)
 
 
 def _align_path(args) -> Path:
@@ -77,8 +93,22 @@ def _align_path(args) -> Path:
     explicit = getattr(args, "align", None)
     if explicit:
         return Path(explicit)
+    role = _role(args)
+    if role:
+        if args.backend == "fake":
+            return STATE_DIR / f"real_align_{role}.fake.json"
+        return fleet.align_path(role)
     return STATE_DIR / ("real_align.fake.json" if args.backend == "fake"
                         else "real_align.json")
+
+
+def _intrinsics_path(args) -> Path:
+    if getattr(args, "intrinsics", None):
+        return Path(args.intrinsics)
+    role = _role(args)
+    if role:
+        return fleet.intrinsics_path(role)
+    return INTRINSICS_PATH
 
 
 def _require_align(args) -> tuple[LocalFrame, dict]:
@@ -100,7 +130,7 @@ def _camera_info(args) -> dict:
     70 deg field of view, which is not this camera.  A real survey therefore
     refuses to start unless the operator explicitly accepts the nominal model.
     """
-    path = Path(args.intrinsics) if args.intrinsics else INTRINSICS_PATH
+    path = _intrinsics_path(args)
     try:
         native = load_intrinsics(path)
     except (OSError, ValueError) as exc:
@@ -172,20 +202,83 @@ def _start_watchdog(args) -> HeartbeatLink | None:
     return link
 
 
-def _open_backend(args):
+def _prepare_onboard(args, profile=None, *, watchdog: bool = True) -> None:
+    """Bring the onboard helpers up over SSH before the flight.
+
+    Camera relay (RTSP), the heartbeat watchdog and the camera servo are all
+    board-local.  With ``--no-onboard`` or a non-pioneer backend nothing is
+    touched; without SSH the steps are only reported.
+    """
+    if getattr(args, "backend", "pioneer") != "pioneer":
+        return
+    if getattr(args, "no_onboard", False):
+        print("[onboard] пропущено по --no-onboard")
+        return
+    opts = _ssh_opts(args)
+    from real import remote
+    stream = (getattr(args, "camera_stream", None)
+              or (fleet.spec(_role(args)).get("camera_stream") if _role(args) else None)
+              or "maincamera")
+    if not getattr(args, "no_camera", False) or profile is not None:
+        remote.ensure_stream(host=opts["host"], user=opts["user"], key=opts["key"],
+                             stream=stream)
+    if watchdog and not getattr(args, "no_watchdog", False) and getattr(args, "watchdog", ""):
+        remote.ensure_watchdog(host=opts["host"], user=opts["user"], key=opts["key"],
+                               port=args.watchdog_port)
+    if profile is not None and profile.gimbal_deg is not None:
+        remote.set_gimbal(host=opts["host"], user=opts["user"], key=opts["key"],
+                          angle=profile.gimbal_deg)
+
+
+def _ssh_opts(args) -> dict:
+    role = _role(args)
+    spec = fleet.spec(role) if role else {}
+    ssh = spec.get("ssh") or {}
+    host = ssh.get("host") or str(getattr(args, "tcp", "10.42.0.1:20556")).split(":")[0]
+    return {"host": host,
+            "user": ssh.get("user") or "pioneermini",
+            "key": ssh.get("key") or None}
+
+
+def _gimbal_hook(args):
+    if getattr(args, "backend", "pioneer") != "pioneer":
+        return None
+    opts = _ssh_opts(args)
+
+    def hook(deg: float) -> bool:
+        from real import remote
+        return remote.set_gimbal(host=opts["host"], user=opts["user"],
+                                 key=opts["key"], angle=deg)
+    return hook
+
+
+def _open_backend(args, profile=None):
+    if getattr(args, "backend", "pioneer") == "pioneer":
+        spec = fleet.spec(_role(args)) if _role(args) else {}
+        name = spec.get("board_config")
+        if name:
+            from real import board
+            try:
+                board.install(str(name))
+            except Exception as exc:
+                print(f"[board] не удалось установить board_config {name!r}: {exc}")
     backend = make_backend(args.backend, tcp=args.tcp,
                            camera_ip=args.camera_ip,
-                           camera=not args.no_camera, logger=print)
+                           camera=not args.no_camera, logger=print,
+                           gimbal_hook=_gimbal_hook(args))
     backend.connect()
     return backend
 
 
-def _preflight_or_exit(backend, args) -> dict:
+def _preflight_or_exit(backend, args, profile=None) -> dict:
     if args.no_preflight:
         print("[preflight] пропущен по --no-preflight")
         return {"ok": True, "skipped": True}
+    gimbal_pitch = args.gimbal
+    if profile is not None and profile.gimbal_deg is not None:
+        gimbal_pitch = profile.gimbal_deg
     report = run_preflight(backend, led=not args.no_led,
-                           gimbal_pitch=args.gimbal)
+                           gimbal_pitch=gimbal_pitch)
     if not report.get("ok"):
         for item in report.get("checks", []):
             if not item.get("ok") and item.get("required", True):
@@ -205,8 +298,21 @@ def _stop_run(run, reason: str) -> None:
         print(f"[real] не удалось записать причину остановки: {exc}")
 
 
+def _start_link_monitor(args):
+    if getattr(args, "backend", "pioneer") != "pioneer":
+        return None
+    role = _role(args)
+    spec = fleet.spec(role) if role else {}
+    ssid = str(spec.get("ssid") or "")
+    if not ssid:
+        return None
+    monitor = wifi_link.LinkMonitor(ssid, str(spec.get("bssid") or ""))
+    monitor.start()
+    return monitor
+
+
 def _pilot(run, drone: RealDrone, supervisor: SafetySupervisor, label: str,
-           watchdog=None) -> bool:
+           watchdog=None, link_monitor=None) -> bool:
     """Step a mission object until it ends, with the live safety supervisor.
 
     Any exception from the adapter is a reason to land *now* and only then
@@ -233,6 +339,12 @@ def _pilot(run, drone: RealDrone, supervisor: SafetySupervisor, label: str,
                     drone.land_in_place()
                     _wait_landed(drone)
                     return False
+            if link_monitor is not None and not link_monitor.ok and drone.flying:
+                print(f"[{label}] Wi-Fi: {link_monitor.reason} — посадка на месте")
+                _stop_run(run, link_monitor.reason or "wifi_changed")
+                drone.land_in_place()
+                _wait_landed(drone)
+                return False
             decision = supervisor.step(drone, now)
             if decision.action == "land":
                 print(f"[{label}] безопасность: {decision.reason} — посадка на месте")
@@ -278,10 +390,13 @@ def _flight_record(kind: str, run, drone: RealDrone, supervisor: SafetySuperviso
 # commands
 # --------------------------------------------------------------------------- #
 def cmd_preflight(args) -> int:
-    backend = _open_backend(args)
+    profile = _profile(args)
+    _prepare_onboard(args, profile, watchdog=False)
+    backend = _open_backend(args, profile)
     try:
+        gimbal_pitch = profile.gimbal_deg if profile.gimbal_deg is not None else args.gimbal
         report = run_preflight(backend, led=not args.no_led,
-                               gimbal_pitch=args.gimbal)
+                               gimbal_pitch=gimbal_pitch)
         print("\n[preflight] ИТОГ:", "ГОТОВ" if report.get("ok") else "НЕ ГОТОВ")
         return 0 if report.get("ok") else 1
     finally:
@@ -399,7 +514,8 @@ def cmd_heartbeat(args) -> int:
 
 
 def _run_recon(args, backend, frame: LocalFrame, camera_info: dict,
-               recon_start, exec_start, watchdog=None) -> tuple[bool, Path]:
+               recon_start, exec_start, watchdog=None, profile=None
+               ) -> tuple[bool, Path]:
     drone = RealDrone(backend, frame, logger=print)
     drone.connect()
     grabber = RealFrameGrabber(backend, logger=print)
@@ -408,12 +524,21 @@ def _run_recon(args, backend, frame: LocalFrame, camera_info: dict,
     print(f"[recon] {run_id}: кадры в {run_dir}")
     run = ReconRun(drone, grabber, run_dir, frame=frame,
                    start=recon_start, executor_start=exec_start,
-                   camera_info=camera_info)
+                   camera_info=camera_info, profile=profile)
     supervisor = SafetySupervisor()
-    ok = _pilot(run, drone, supervisor, "recon", watchdog=watchdog)
+    monitor = _start_link_monitor(args)
+    try:
+        ok = _pilot(run, drone, supervisor, "recon", watchdog=watchdog,
+                    link_monitor=monitor)
+    finally:
+        if monitor is not None:
+            monitor.stop()
+    role = _role(args)
     record = _flight_record("recon", run, drone, supervisor,
                             {"frames": run.capture_count,
-                             "expected_frames": run.expected_captures})
+                             "expected_frames": run.expected_captures,
+                             "role": role,
+                             "drone_label": fleet.spec(role).get("label", "") if role else ""})
     write_json(run_dir / "real_flight.json", record)
     if not ok:
         print(f"[recon] не завершена: {run.error}")
@@ -423,11 +548,11 @@ def _run_recon(args, backend, frame: LocalFrame, camera_info: dict,
     return True, run_dir
 
 
-def _run_cv(run_dir: Path, budget_s: float) -> str | None:
+def _run_cv(run_dir: Path, budget_s: float, profile=None) -> str | None:
     print("[cv] обработка кадров ...")
     payload = run_pipeline_safe(run_dir, progress=lambda stage, f:
                                 print(f"[cv] {f:4.0%} {stage}"),
-                                budget_s=budget_s)
+                                budget_s=budget_s, profile=profile)
     if not payload.get("ok"):
         print("[cv] ОШИБКА:", payload.get("error"))
         return None
@@ -444,20 +569,30 @@ def _run_cv(run_dir: Path, budget_s: float) -> str | None:
 
 
 def _run_mission(args, backend, frame: LocalFrame, mission_path: str,
-                 exec_start, watchdog=None) -> bool:
+                 exec_start, watchdog=None, profile=None) -> bool:
     drone = RealDrone(backend, frame, logger=print)
     drone.connect()
     REAL_STATE.mkdir(parents=True, exist_ok=True)
     run_dir = RUNS_DIR / new_id("real_exec")
     print(f"[exec] {Path(mission_path).name} -> {run_dir}")
+    role = _role(args)
     run = ExecutorRun(
         drone, mission_path, run_dir, frame=frame, start=exec_start,
-        registry_path=REAL_STATE / "action_registry.json",
-        navigation_source=lambda: (drone.pose_age_s, drone.link_alive))
+        registry_path=fleet.action_registry_path(role),
+        navigation_source=lambda: (drone.pose_age_s, drone.link_alive),
+        profile=profile)
     supervisor = SafetySupervisor()
-    ok = _pilot(run, drone, supervisor, "exec", watchdog=watchdog)
+    monitor = _start_link_monitor(args)
+    try:
+        ok = _pilot(run, drone, supervisor, "exec", watchdog=watchdog,
+                    link_monitor=monitor)
+    finally:
+        if monitor is not None:
+            monitor.stop()
     record = _flight_record("exec", run, drone, supervisor, {
         "mission_path": str(mission_path),
+        "role": role,
+        "drone_label": fleet.spec(role).get("label", "") if role else "",
         "confirmed": [a.get("target_id") for a in run.actions
                       if a.get("status") == "confirmed"],
     })
@@ -472,15 +607,18 @@ def cmd_recon(args) -> int:
     frame, _meta = _require_align(args)
     camera_info = _camera_info(args)
     recon_start, exec_start = _starts(args)
+    profile = _profile(args)
+    _prepare_onboard(args, profile)
     watchdog = _start_watchdog(args)
-    backend = _open_backend(args)
+    backend = _open_backend(args, profile)
     try:
-        _preflight_or_exit(backend, args)
+        _preflight_or_exit(backend, args, profile)
         ok, run_dir = _run_recon(args, backend, frame, camera_info,
-                                 recon_start, exec_start, watchdog=watchdog)
+                                 recon_start, exec_start, watchdog=watchdog,
+                                 profile=profile)
         if not ok:
             return 1
-        mission = _run_cv(run_dir, args.budget)
+        mission = _run_cv(run_dir, args.budget, profile=profile)
         return 0 if mission else 1
     finally:
         backend.close()
@@ -494,12 +632,14 @@ def cmd_mission(args) -> int:
     if not mission_path.exists():
         raise SystemExit(f"нет файла миссии: {mission_path}")
     _recon_start, exec_start = _starts(args)
+    profile = _profile(args)
+    _prepare_onboard(args, profile)
     watchdog = _start_watchdog(args)
-    backend = _open_backend(args)
+    backend = _open_backend(args, profile)
     try:
-        _preflight_or_exit(backend, args)
+        _preflight_or_exit(backend, args, profile)
         ok = _run_mission(args, backend, frame, str(mission_path), exec_start,
-                          watchdog=watchdog)
+                          watchdog=watchdog, profile=profile)
         return 0 if ok else 1
     finally:
         backend.close()
@@ -512,27 +652,169 @@ def cmd_demo(args) -> int:
     frame, _meta = _require_align(args)
     camera_info = _camera_info(args)
     recon_start, exec_start = _starts(args)
+    profile = _profile(args)
+    _prepare_onboard(args, profile)
     watchdog = _start_watchdog(args)
-    backend = _open_backend(args)
+    backend = _open_backend(args, profile)
     try:
-        _preflight_or_exit(backend, args)
+        _preflight_or_exit(backend, args, profile)
         ok, run_dir = _run_recon(args, backend, frame, camera_info,
-                                 recon_start, exec_start, watchdog=watchdog)
+                                 recon_start, exec_start, watchdog=watchdog,
+                                 profile=profile)
         if not ok:
             return 1
-        mission = _run_cv(run_dir, args.budget)
+        mission = _run_cv(run_dir, args.budget, profile=profile)
         if not mission:
             return 1
         if args.recon_only:
             print("[demo] остановка после разведки (--recon-only)")
             return 0
         ok = _run_mission(args, backend, frame, mission, exec_start,
-                          watchdog=watchdog)
+                          watchdog=watchdog, profile=profile)
         return 0 if ok else 1
     finally:
         backend.close()
         if watchdog is not None:
             watchdog.stop()
+
+
+def cmd_field(args) -> int:
+    """Print the selected field profile (geometry the real run will use)."""
+    prof = _profile(args)
+    import json
+    print(json.dumps(prof.to_dict(), ensure_ascii=False, indent=2))
+    print("starts:", {k: tuple(v) for k, v in prof.starts.items()})
+    print("scan:", prof.scan_path or "lanes")
+    print("calib point:", prof.calib_point, "alt:", prof.calib_alt)
+    return 0
+
+
+def cmd_link(args) -> int:
+    """Show the Wi-Fi association, or switch it to one role's access point."""
+    status = wifi_link.wifi_status()
+    print(f"[link] Wi-Fi: {status.state} «{status.ssid}» bssid={status.bssid} "
+          f"signal={status.signal}")
+    roles = fleet.load().get("roles", {})
+    if roles:
+        for role, entry in roles.items():
+            spec = fleet.spec(role)
+            if not spec.get("ssid"):
+                continue
+            match = (status.ssid == spec["ssid"]
+                     and (not spec.get("bssid") or status.bssid.lower()
+                          == str(spec["bssid"]).lower()))
+            print(f"[link]   {role} ({spec.get('label') or '—'}): ssid={spec['ssid']} "
+                  f"bssid={spec.get('bssid') or '—'}"
+                  + ("  <- подключено" if match else ""))
+    target = getattr(args, "to", None)
+    if target:
+        spec = fleet.spec(target)
+        if not spec.get("ssid"):
+            raise SystemExit(f"роль {target}: не задан ssid в state/drones.json")
+        result = wifi_link.ensure(spec)
+        print("[link]", "готово" if result.get("ok") else result.get("error"))
+        return 0 if result.get("ok") else 1
+    return 0
+
+
+def _phase_namespace(args, role: str, profile_name: str | None,
+                     mission_path: str | None = None) -> argparse.Namespace:
+    """Per-role copy of the CLI args: connection, starts and artefacts."""
+    spec = fleet.spec(role)
+    ns = argparse.Namespace(**vars(args))
+    ns.role = role
+    ns.profile = profile_name
+    ns.tcp = spec.get("tcp") or args.tcp
+    ns.camera_ip = spec.get("camera_ip") or args.camera_ip
+    ns.camera_stream = args.camera_stream or spec.get("camera_stream") or "maincamera"
+    ns.align = None
+    ns.intrinsics = None
+    ns.mission = mission_path
+    return ns
+
+
+def cmd_phase(args) -> int:
+    """The whole two-airframe demo on one laptop: recon, CV, executor.
+
+    The laptop is associated with the recon drone's access point, flies the
+    survey, computes the mission, then switches its Wi-Fi to the executor
+    drone's access point (SSID/BSSID from ``state/drones.json``) and flies the
+    same mission.  Both airframes use the same field frame F.
+    """
+    registry = fleet.load()
+    if not registry.get("roles"):
+        raise SystemExit(
+            "нет реестра бортов: state/drones.json.\n"
+            "Опишите оба борта (ssid, bssid, start) — см. docs/15_final_field_3x3.md")
+    base_profile = getattr(args, "profile", None)
+    recon_spec = fleet.spec("recon")
+    exec_spec = fleet.spec("executor")
+
+    mission_path: str | None = None
+    for role in ("recon", "executor"):
+        spec = recon_spec if role == "recon" else exec_spec
+        if args.backend == "pioneer":
+            result = wifi_link.ensure(spec)
+            if not result.get("ok"):
+                print(f"[phase] {role}: {result.get('error')}")
+                return 1
+        prof_name = (base_profile or spec.get("profile")
+                     or ("final_3x3" if args.backend == "pioneer" else None))
+        ns = _phase_namespace(args, role, prof_name, mission_path)
+
+        # take-off points in F: the role's own pad from the registry, else
+        # the profile defaults (args overrides win)
+        prof = get_profile(prof_name) if prof_name else BASE_PROFILE
+        defaults = dict(FALLBACK_STARTS)
+        defaults.update(getattr(prof, "starts", {}) or {})
+        if role == "recon":
+            ns.start = tuple(args.start) if args.start else tuple(
+                recon_spec.get("start") or defaults["recon"])
+            ns.exec_start = tuple(args.exec_start) if args.exec_start else tuple(
+                exec_spec.get("start") or defaults["executor"])
+        else:
+            ns.start = tuple(args.start) if args.start else tuple(
+                recon_spec.get("start") or defaults["recon"])
+            ns.exec_start = tuple(args.exec_start) if args.exec_start else tuple(
+                exec_spec.get("start") or defaults["executor"])
+
+        # alignment for this airframe: reuse the measured file, optionally
+        # measure it now if it is missing (the drone must stand on the pad)
+        if not _align_path(ns).exists():
+            if not getattr(args, "auto_align", False):
+                print(f"[phase] {role}: нет привязки {_align_path(ns)}; "
+                      "выполните align для этого борта или добавьте --auto-align")
+                return 1
+            heading = float(spec.get("heading") or 0.0)
+            print(f"[phase] {role}: измеряю привязку на точке {ns.exec_start if role == 'executor' else ns.start} "
+                  f"курс {heading:+.0f}°")
+            align_ns = argparse.Namespace(**vars(ns))
+            align_ns.point = list(ns.exec_start if role == "executor" else ns.start)
+            align_ns.heading = heading
+            if cmd_align(align_ns) != 0:
+                return 1
+
+        print(f"[phase] === {role} ({spec.get('label') or '—'}) ===")
+        if role == "recon":
+            rc = cmd_recon(ns)
+            if rc != 0:
+                return rc
+            latest = MISSIONS_DIR / "latest_valid.json"
+            if not latest.exists():
+                print("[phase] миссия не построена")
+                return 1
+            mission_path = str(latest)
+            print(f"[phase] разведка готова: {mission_path}")
+            if getattr(args, "recon_only", False):
+                return 0
+        else:
+            if mission_path is None:
+                mission_path = str(MISSIONS_DIR / "latest_valid.json")
+            rc = cmd_mission(ns)
+            if rc != 0:
+                return rc
+            print("[phase] исполнитель отлетал")
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -553,6 +835,12 @@ def _common(parser: argparse.ArgumentParser, *, flight: bool) -> None:
                         help="не проверять светодиод на предполётной")
     parser.add_argument("--gimbal", type=float, default=-80.0,
                         help="угол сервокамеры для проверки, градусы")
+    parser.add_argument("--profile", default=None, choices=sorted(PROFILES),
+                        help="профиль поля: base (6x4, симулятор) или "
+                             "final_3x3 (печатное поле 3x3)")
+    parser.add_argument("--role", default=None, choices=fleet.ROLES,
+                        help="роль борта в реестре state/drones.json: свои файлы "
+                             "привязки, калибровки и реестра действий")
     if not flight:
         return
     parser.add_argument("--align", default=None,
@@ -567,6 +855,10 @@ def _common(parser: argparse.ArgumentParser, *, flight: bool) -> None:
     parser.add_argument("--no-watchdog", action="store_true",
                         help="разрешить полёт без сторожа (только стенд)")
     parser.add_argument("--no-preflight", action="store_true")
+    parser.add_argument("--no-onboard", action="store_true",
+                        help="не трогать борт по SSH (поток, сторож, серва)")
+    parser.add_argument("--camera-stream", default=None,
+                        help="имя RTSP-потока на борту (по умолчанию maincamera)")
     parser.add_argument("--start", nargs=2, type=float, metavar=("X", "Y"),
                         help="точка старта разведки в F")
     parser.add_argument("--exec-start", nargs=2, type=float, metavar=("X", "Y"),
@@ -622,6 +914,25 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p, flight=True)
     p.add_argument("--mission", default=None)
     p.set_defaults(func=cmd_mission)
+
+    p = sub.add_parser("field", help="показать профиль поля (геометрия F)")
+    _common(p, flight=False)
+    p.set_defaults(func=cmd_field)
+
+    p = sub.add_parser("link", help="показать/переключить Wi-Fi на борт из реестра")
+    _common(p, flight=False)
+    p.add_argument("--to", default=None, choices=fleet.ROLES,
+                   help="переключить Wi-Fi на точку доступа этого борта")
+    p.set_defaults(func=cmd_link)
+
+    p = sub.add_parser("phase", help="два борта подряд на одном ноутбуке: "
+                                     "разведка → CV → исполнитель")
+    _common(p, flight=True)
+    p.add_argument("--auto-align", action="store_true",
+                   help="измерить привязку, если файла ещё нет (дрон стоит на площадке)")
+    p.add_argument("--recon-only", action="store_true",
+                   help="остановиться после разведки и CV")
+    p.set_defaults(func=cmd_phase)
 
     p = sub.add_parser("demo", help="разведка + CV + исполнитель")
     _common(p, flight=True)
