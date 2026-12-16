@@ -132,21 +132,18 @@ def ensure_watchdog(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
     if not ssh_ready(host, user, key, known_hosts=known_hosts):
         logger(f"[onboard] SSH {user}@{host} недоступен — сторож не запущен")
         return False
-    pattern = "[a]t11_watchdog.py"
-    rc, out, _err = run(host, user, key, f'pgrep -f "{pattern}"',
-                        known_hosts=known_hosts)
-    if rc == 0 and out.strip():
-        logger("[onboard] сторож уже работает")
-        return True
     local = ONBOARD_DIR / "watchdog.py"
     remote = f"{REMOTE_DIR}/at11_watchdog.py"
     if not copy(host, user, key, local, remote, known_hosts=known_hosts):
         logger("[onboard] не удалось скопировать watchdog.py")
         return False
+    # always restart so the board runs the current watchdog version
+    run(host, user, key, 'pkill -f "[a]t11_watchdog.py"', known_hosts=known_hosts)
+    time.sleep(0.5)
     cmd = (f"cd {REMOTE_DIR} && setsid nohup python3 at11_watchdog.py "
            f"--port {int(port)} --timeout {float(timeout)} "
            f"> /tmp/at11_wd.log 2>&1 < /dev/null & sleep 2; "
-           f'pgrep -f "{pattern}" >/dev/null && echo AT11_WD_UP')
+           f'pgrep -f "^python3 at11_watchdog.py" >/dev/null && echo AT11_WD_UP')
     rc, out, err = run(host, user, key, cmd, timeout=20, known_hosts=known_hosts)
     if "AT11_WD_UP" in out:
         logger("[onboard] сторож запущен")
