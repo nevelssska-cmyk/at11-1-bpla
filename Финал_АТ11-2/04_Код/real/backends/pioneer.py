@@ -24,9 +24,16 @@ from real.types import BackendError, Pose, Snapshot
 LINK_TIMEOUT_S = 1.0
 TELEMETRY_HZ = 20.0
 CAMERA_PORT = 8554
+AIRBORNE_Z_M = 0.12          # local z above which the drone counts as airborne
 
 _FLY_STATE = {"on_land": "land", "armed": "armed", "in_sky": "sky"}
 _NAV_STATE = {"no_data": "no_data", "cannot": "cannot", "low": "low", "ok": "ok"}
+
+# Pioneer (pioneer_sdk2 0.15.1) UavMonitor.mode values used by the SDK itself.
+_MODE_ARM = 10
+_MODE_TAKEOFF = 12
+_MODE_LAND = 23
+_MODE_DISARM = 2
 
 
 def camera_address(tcp: str, camera_ip: str | None = None) -> str:
@@ -90,8 +97,15 @@ class PioneerBackend:
                 "pip install pioneer-sdk2 (Python 3.12), на борту он уже есть."
             ) from exc
         try:
-            self._sdk = Pioneer(tcp=self.tcp, wait_callback=True,
-                                safety_command=True, logger=False)
+            # wait_callback=False: the SDK's arm() would loop forever on its
+            # own callback event in that mode, and takeoff()/land() wait for
+            # events WITHOUT a timeout in wait_callback=True mode (a missed
+            # event hangs the whole process).  We send the same UavMonitor
+            # mode values ourselves and verify every state change by polling
+            # telemetry with our own deadlines (see _write_mode, arm/takeoff/
+            # land below, and RealDrone/runner timeouts).
+            self._sdk = Pioneer(tcp=self.tcp, wait_callback=False,
+                                safety_command=False, logger=False)
         except Exception as exc:  # pragma: no cover - hardware only
             raise BackendError(f"не удалось подключиться к {self.tcp}: {exc}") from exc
 
@@ -155,14 +169,31 @@ class PioneerBackend:
         return info
 
     # -- flight -----------------------------------------------------------
+    def _write_mode(self, value: int) -> bool:
+        """Send one UavMonitor.mode command (same field the SDK writes).
+
+        Never waits for an SDK callback event: those waits have no timeout
+        for takeoff/land and hang forever if an event is missed.  Callers
+        poll ``snapshot()`` with their own deadlines.
+        """
+        if self._sdk is None:
+            return False
+        try:
+            with self._lock:
+                self._sdk.messenger.hub["UavMonitor"]["mode"].write(int(value))
+            return True
+        except Exception as exc:  # pragma: no cover - hardware only
+            self.logger(f"[pioneer] mode {value}: {exc}")
+            return False
+
     def arm(self) -> bool:
-        return bool(self._call("arm"))
+        return self._write_mode(_MODE_ARM)
 
     def takeoff(self) -> bool:
-        return bool(self._call("takeoff"))
+        return self._write_mode(_MODE_TAKEOFF)
 
     def land(self) -> bool:
-        return bool(self._call("land"))
+        return self._write_mode(_MODE_LAND)
 
     def fly_to(self, x: float, y: float, z: float, speed: float,
                yaw: float | None = None, time_s: int | None = None) -> None:
@@ -257,16 +288,6 @@ class PioneerBackend:
             return None if self._frame is None else self._frame.copy()
 
     # ------------------------------------------------------------------ #
-    def _call(self, name: str) -> bool:
-        if self._sdk is None:
-            return False
-        try:
-            with self._lock:
-                return bool(getattr(self._sdk, name)())
-        except Exception as exc:  # pragma: no cover - hardware only
-            self.logger(f"[pioneer] {name}: {exc}")
-            return False
-
     def _telemetry_loop(self) -> None:  # pragma: no cover - hardware only
         period = 1.0 / TELEMETRY_HZ
         error = None
@@ -276,16 +297,25 @@ class PioneerBackend:
                 with self._lock:
                     pos = self._sdk.get_local_position_lps()
                     yaw = self._sdk.get_local_yaw_lps()
-                    alt = self._sdk.get_altitude()
                     state = self._sdk.get_fly_state()
                     nav = self._sdk.get_nav_status_lps()
                 now = time.monotonic()
                 fly = _FLY_STATE.get(_enum_name(state), "unknown")
                 nav_status = _NAV_STATE.get(_enum_name(nav), "unknown")
+                z = float(pos[2]) if pos is not None else None
+                # The SDK's fly state is event-driven and can stay stale if a
+                # callback event is missed; the local z is the same coordinate
+                # the SDK's go_to_local_point flies to, so it is the honest
+                # altitude and a cross-check for "airborne".
+                alt = z if z is not None else (self._sdk.get_altitude() or 0.0)
+                if z is not None:
+                    if fly in {"land", "armed"} and z > AIRBORNE_Z_M:
+                        fly = "sky"
+                    elif fly == "sky" and z < AIRBORNE_Z_M * 0.7:
+                        fly = "land"
                 pose = None
                 if pos is not None and yaw is not None:
-                    pose = Pose(float(pos[0]), float(pos[1]), float(yaw),
-                                float(alt if alt is not None else pos[2]), now)
+                    pose = Pose(float(pos[0]), float(pos[1]), float(yaw), float(alt), now)
                     self._last_pose = pose
                 elif self._last_pose is not None:
                     pose = self._last_pose

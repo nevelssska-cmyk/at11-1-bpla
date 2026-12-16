@@ -72,8 +72,11 @@ class Watchdog:
                         "или добавьте --no-drone")
             raise SystemExit(2)
         try:
-            self.drone = Pioneer(tcp="127.0.0.1:20556", wait_callback=True,
-                                 safety_command=True, logger=False)
+            # wait_callback=False: the SDK's land() waits for the COPTER_LANDED
+            # event with no timeout; the watchdog must never block.  It sends
+            # the mode value itself and never uses the SDK's event waits.
+            self.drone = Pioneer(tcp="127.0.0.1:20556", wait_callback=False,
+                                 safety_command=False, logger=False)
             self.logger("[watchdog] подключено к автопилоту 127.0.0.1:20556")
         except Exception as exc:
             self.logger(f"[watchdog] ОШИБКА подключения: {exc}")
@@ -91,7 +94,16 @@ class Watchdog:
         if self.drone is None:
             return
         try:
-            self.flying = _state_name(self.drone.get_fly_state()) in FLYING
+            state = _state_name(self.drone.get_fly_state())
+            z = None
+            try:
+                pos = self.drone.get_local_position_lps()
+                if pos is not None:
+                    z = float(pos[2])
+            except Exception:
+                pass
+            # stale event-driven state must not hide an airborne drone
+            self.flying = state in FLYING or (z is not None and z > 0.12)
         except Exception as exc:
             self.logger(f"[watchdog] нет состояния полёта: {exc}")
 
@@ -101,10 +113,11 @@ class Watchdog:
             self.landed = True
             return
         try:
-            ok = bool(self.drone.land())
-            self.logger(f"[watchdog] land() -> {ok}")
+            # same field the SDK's land() writes; never waits for an event
+            self.drone.messenger.hub["UavMonitor"]["mode"].write(23)
+            self.logger("[watchdog] команда посадки отправлена (mode=23)")
         except Exception as exc:
-            self.logger(f"[watchdog] land() не удался: {exc}")
+            self.logger(f"[watchdog] посадка не отправлена: {exc}")
         self.landed = True
 
     def run(self) -> int:

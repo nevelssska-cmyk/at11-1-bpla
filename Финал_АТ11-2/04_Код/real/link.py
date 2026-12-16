@@ -120,19 +120,26 @@ def add_profile(ssid: str, password: str) -> bool:
         return False
 
 
-def _matches(status: WifiStatus, ssid: str, bssid: str = "") -> bool:
-    if not status.connected or status.ssid != ssid:
-        return False
-    if bssid and status.bssid and status.bssid.lower() != bssid.lower():
-        return False
-    return True
+def _matches(status: WifiStatus, ssid: str) -> bool:
+    """Identity is the SSID only.
+
+    The access point BSSID of a Pioneer Mini 2 changes across reboots (seen:
+    the same airframe came back with a different BSSID while its SSH host key
+    stayed the same), so comparing BSSID with the registry would reject the
+    right drone.  The two airframes have different SSIDs (``mini2-7`` /
+    ``mini-5``), which is stable.  BSSID is shown for information only.
+    """
+    return status.connected and status.ssid == ssid
 
 
 def connect(ssid: str, bssid: str = "", password: str = "geoscan123",
             timeout: float = 25.0, logger=print) -> dict:
-    """Associate with ``ssid`` and verify the access point identity."""
+    """Associate with ``ssid``; ``bssid`` is informational (observed value)."""
     status = wifi_status()
-    if _matches(status, ssid, bssid):
+    if _matches(status, ssid):
+        if bssid and status.bssid and status.bssid.lower() != bssid.lower():
+            logger(f"[link] BSSID «{status.bssid}» (в реестре {bssid}) — "
+                   "не блокирую: BSSID меняется после перезагрузки борта")
         return {"ok": True, "status": status, "changed": False}
     logger(f"[link] переключаю Wi-Fi на «{ssid}» ...")
     disconnect()
@@ -146,14 +153,12 @@ def connect(ssid: str, bssid: str = "", password: str = "geoscan123",
         deadline = time.monotonic() + (timeout if attempt else 6.0)
         while time.monotonic() < deadline:
             status = wifi_status()
-            if _matches(status, ssid, bssid):
+            if _matches(status, ssid):
                 logger(f"[link] подключено: {status.ssid} / {status.bssid}")
+                if bssid and status.bssid and status.bssid.lower() != bssid.lower():
+                    logger(f"[link] BSSID «{status.bssid}» отличается от "
+                           f"записанного {bssid} — нормально после перезагрузки")
                 return {"ok": True, "status": status, "changed": True}
-            if status.connected and status.ssid == ssid and bssid and status.bssid \
-                    and status.bssid.lower() != bssid.lower():
-                return {"ok": False, "status": status, "changed": True,
-                        "error": f"подключились к чужой точке {status.bssid} "
-                                 f"(ожидали {bssid}) — это другой борт"}
             time.sleep(0.5)
         if attempt == 0:
             logger(f"[link] профиль «{ssid}» не сработал, добавляю профиль заново")
@@ -173,6 +178,7 @@ def ensure(spec: dict, *, host: str | None = None, port: int = 20556,
     result = connect(ssid, bssid=str(spec.get("bssid") or ""),
                      password=str(spec.get("password") or "geoscan123"),
                      timeout=timeout, logger=logger)
+    # BSSID is informational only: see _matches()
     if not result.get("ok"):
         return result
     host = host or str(spec.get("tcp") or "10.42.0.1:20556").split(":")[0]
@@ -188,36 +194,47 @@ def ensure(spec: dict, *, host: str | None = None, port: int = 20556,
 
 
 class LinkMonitor(threading.Thread):
-    """Watch the SSID/BSSID during a flight; a change means a lost link."""
+    """Watch the SSID during a flight; a change means a lost link.
+
+    The access point BSSID is baselined on the first sample of this flight,
+    not taken from the registry: it changes between power cycles.  A change
+    of BSSID within the same SSID during the flight means the laptop hopped
+    to another access point (the other drone) and is treated as a lost link.
+    """
 
     def __init__(self, ssid: str, bssid: str = "", interval: float = 2.0):
         super().__init__(name="at11-link-monitor", daemon=True)
         self.ssid = ssid
         self.bssid = bssid
+        self.baseline_bssid = ""
         self.interval = max(0.5, float(interval))
         self._stop = threading.Event()
         self.ok = True
         self.reason: str | None = None
         self.last = WifiStatus()
 
+    def _update(self, status: WifiStatus) -> None:
+        self.last = status
+        if not self.ssid:
+            self.ok, self.reason = True, None
+        elif not status.connected:
+            self.ok, self.reason = False, "wifi_disconnected"
+        elif status.ssid != self.ssid:
+            self.ok = False
+            self.reason = f"wifi_other_network:{status.ssid}"
+        else:
+            if not self.baseline_bssid and status.bssid:
+                self.baseline_bssid = status.bssid.lower()
+            if (self.baseline_bssid and status.bssid
+                    and status.bssid.lower() != self.baseline_bssid):
+                self.ok = False
+                self.reason = f"wifi_ap_changed:{status.bssid}"
+            else:
+                self.ok, self.reason = True, None
+
     def run(self) -> None:
         while not self._stop.is_set():
-            status = wifi_status()
-            self.last = status
-            if not self.ssid:
-                self.ok = True
-            elif not status.connected:
-                self.ok = False
-                self.reason = "wifi_disconnected"
-            elif status.ssid != self.ssid:
-                self.ok = False
-                self.reason = f"wifi_other_network:{status.ssid}"
-            elif self.bssid and status.bssid and status.bssid.lower() != self.bssid.lower():
-                self.ok = False
-                self.reason = f"wifi_other_ap:{status.bssid}"
-            else:
-                self.ok = True
-                self.reason = None
+            self._update(wifi_status())
             self._stop.wait(self.interval)
 
     def stop(self) -> None:

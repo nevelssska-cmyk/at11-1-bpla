@@ -71,3 +71,35 @@ def test_registry_template_is_created_and_is_usable(tmp_path):
 
 def test_tcp_open_is_false_for_a_closed_port():
     assert tcp_open("127.0.0.1", 1, timeout=0.2) is False
+
+
+def test_link_identity_is_the_ssid_only():
+    """The AP BSSID changes across a Mini 2 reboot; the SSID is stable."""
+    from real import link
+
+    status = link.WifiStatus(state="connected", ssid="mini2-7",
+                             bssid="88:00:33:77:8a:91")
+    assert link._matches(status, "mini2-7")
+    assert not link._matches(status, "mini-5")
+    assert not link._matches(link.WifiStatus(state="disconnected", ssid="mini2-7"),
+                             "mini2-7")
+
+
+def test_link_monitor_baselines_bssid_per_flight_and_catches_ap_change():
+    from real import link
+
+    mon = link.LinkMonitor("mini2-7", bssid="88:00:33:77:dc:92")  # stale registry value
+    mon._update(link.WifiStatus(state="connected", ssid="mini2-7",
+                                bssid="88:00:33:77:8a:91"))
+    assert mon.ok and mon.baseline_bssid == "88:00:33:77:8a:91"
+    # same SSID, but the laptop hopped to another access point mid-flight
+    mon._update(link.WifiStatus(state="connected", ssid="mini2-7",
+                                bssid="88:00:33:77:59:b1"))
+    assert not mon.ok and "wifi_ap_changed" in (mon.reason or "")
+    # switched to the other drone's network
+    mon._update(link.WifiStatus(state="connected", ssid="mini-5",
+                                bssid="88:00:33:77:59:b1"))
+    assert not mon.ok and "wifi_other_network" in (mon.reason or "")
+    # disconnected counts as a lost link
+    mon._update(link.WifiStatus(state="disconnected"))
+    assert not mon.ok and mon.reason == "wifi_disconnected"
