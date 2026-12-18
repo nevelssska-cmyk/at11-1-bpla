@@ -42,13 +42,25 @@ class DroneBackend(Protocol):
         """Hold the current horizontal position at altitude ``z``."""
 
     # -- payload ----------------------------------------------------------
-    def set_led(self, on: bool) -> None: ...
+    def set_led(self, on: bool) -> None:
+        """System/status LED (preflight, standby)."""
+
+    def set_mission_led(self, on: bool) -> None:
+        """Mission execution LED (red on the 2 s operation)."""
 
     def set_gimbal(self, pitch_deg: float) -> bool:
         """Point the camera; returns False when the platform cannot do it."""
 
     # -- sensing ----------------------------------------------------------
     def snapshot(self) -> Snapshot: ...
+
+    def boot_count(self) -> int | None:
+        """Autopilot boot counter, when the platform exposes one."""
+        return None
+
+    def battery(self) -> dict | None:
+        """Latest battery data: voltage_v, temperature_c, age_s."""
+        return None
 
     def grab_frame(self, timeout: float = 2.0) -> np.ndarray | None:
         """Newest BGR frame, or ``None`` if the camera is unavailable."""

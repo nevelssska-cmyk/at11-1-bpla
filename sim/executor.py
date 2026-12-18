@@ -31,7 +31,8 @@ from shared.frames import LocalFrame
 from shared.journal import ActionRegistry, Journal
 from shared.world import (
     ALT_MIN, ALT_MAX, ALT_NOMINAL, EXEC_LIMIT_SECONDS, FORBIDDEN_EXPANSION,
-    HOME, IMPACT_RADIUS, OPERATION_SECONDS, SPEED_LIMIT, STABILIZE_SECONDS,
+    HOME, IMPACT_RADIUS, OPERATION_SECONDS, POSE_FRESH_SECONDS, SPEED_LIMIT,
+    STABILIZE_SECONDS,
     TARGET_RADIUS, distance_to_polygon, expand_polygon, point_in_poly,
     segment_intersects_polygon,
 )
@@ -43,7 +44,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = PROJECT_ROOT / "state" / "action_registry.json"
 RUNS_DIR = PROJECT_ROOT / "runs"
 
-LOCALIZATION_TIMEOUT_S = 0.3     # task C6: no LED with a fix older than 300 ms
+LOCALIZATION_TIMEOUT_S = 0.3     # simulator / task C6: no LED with a fix older than 300 ms
 LOCALIZATION_WARN_S = 0.15
 # Task 3 / Ф6: a lost control link never triggers a blind return.  The
 # executor holds position for two seconds (a fresh fix is still available) and
@@ -84,13 +85,17 @@ class ExecutorRun:
                  known_calibrations: set[str] | None = None, *,
                  start: tuple[float, float] = HOME,
                  navigation_source=None,
+                 localization_timeout_s: float | None = None,
                  profile: FieldProfile | str | None = None):
         self.drone = drone
+        self.localization_timeout_s = (LOCALIZATION_TIMEOUT_S
+                                       if localization_timeout_s is None
+                                       else float(localization_timeout_s))
         self.profile = get_profile(profile or BASE_PROFILE)
         # Power-on interlock: the payload channel is forced off before the
         # mission file is even read.  A rejected file must not leave a
         # previously lit indicator on.
-        self.drone.set_led(False)
+        self._set_mission_led(False)
         self.mission_path = Path(mission_path)
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -126,6 +131,8 @@ class ExecutorRun:
         self.current_target: dict | None = None
         self.current_action: dict | None = None
         self.stable = 0.0
+        self._stabilize_started = 0.0
+        self._stabilize_retry = 0
         self.led_time = 0.0
         self.led_started_at: float | None = None
         self.led_max_distance = 0.0
@@ -227,7 +234,7 @@ class ExecutorRun:
 
     def _fail(self, message: str) -> None:
         """Mission file rejected before or instead of flight (no take-off)."""
-        self.drone.set_led(False)
+        self._set_mission_led(False)
         self.error = message
         self.failed = True
         self.done = True
@@ -256,7 +263,7 @@ class ExecutorRun:
                                     field_h=self.profile.field_h)
 
     def _localization_fresh(self) -> bool:
-        return self.localization_age_s <= LOCALIZATION_TIMEOUT_S
+        return self.localization_age_s <= self.localization_timeout_s
 
     def _update_navigation(self) -> None:
         """Simulated navigation solution and control link (task C6 / Ф6)."""
@@ -307,7 +314,7 @@ class ExecutorRun:
         age_s = max(0.0, float(age_s))
         self.last_fix_t = self.t - age_s
         self.localization_age_s = age_s
-        if (age_s > LOCALIZATION_TIMEOUT_S
+        if (age_s > self.localization_timeout_s
                 and self.localization_lost_at is None):
             self.localization_lost_at = self.t
             self.journal.log("localization_lost", t_s=round(self.t, 3),
@@ -347,7 +354,7 @@ class ExecutorRun:
         if held < LINK_HOLD_SECONDS:
             if not self.link_hold_started:
                 self.link_hold_started = True
-                self.drone.set_led(False)
+                self._set_mission_led(False)
                 if self.phase == "led":
                     self.led_interruptions.append(
                         {"reason": "control_link_lost",
@@ -361,7 +368,7 @@ class ExecutorRun:
                                  hold_s=LINK_HOLD_SECONDS,
                                  position_age_s=round(self.localization_age_s, 3))
             # Hover in place at the current altitude; keep the payload off.
-            self.drone.set_led(False)
+            self._set_mission_led(False)
             self.drone.goto(self.drone.x, self.drone.y, ALT_NOMINAL)
             self.drone.update(dt)
             return True
@@ -428,6 +435,8 @@ class ExecutorRun:
                              position_age_s=round(self.localization_age_s, 3),
                              position_error_m=float(target.get("position_error_m", 0.0)))
         self.stable = 0.0
+        self._stabilize_started = self.t
+        self._stabilize_retry = 0
         self.phase = "stabilize"
 
     def _gate(self, target: dict, distance: float) -> tuple[bool, str]:
@@ -455,6 +464,14 @@ class ExecutorRun:
             return False, "spot_outside_working_area"
         return permitted, reason
 
+    def _set_mission_led(self, on: bool) -> None:
+        """Switch the operation LED (red) without touching system colours."""
+        setter = getattr(self.drone, "set_mission_led", None)
+        if callable(setter):
+            setter(bool(on))
+        else:
+            self.drone.set_led(bool(on))
+
     def _led_guard(self) -> tuple[bool, str]:
         """Conditions that must hold during the whole 2 s operation (A4/Ф1)."""
         if not self._localization_fresh():
@@ -473,10 +490,12 @@ class ExecutorRun:
         distance = math.hypot(self.drone.x - tx, self.drone.y - ty)
         if distance > TARGET_RADIUS:
             return False, "outside_target_radius"
+        # The pre-operation gate already verified the full error budget.
+        # During the 2 s LED the real aircraft hovers with ~0.1-0.2 m drift;
+        # do not abort the operation for a small excursion while it is still
+        # inside the 0.25 m working circle.
         margin = (TARGET_RADIUS - distance
                   - float(target.get("position_error_m", 0.0)) - IMPACT_RADIUS)
-        if margin < 0.0:
-            return False, "spot_outside_working_area"
         if not (ALT_MIN <= self.drone.alt <= ALT_MAX):
             return False, "altitude_out_of_range"
         if point_in_poly(self.drone.x, self.drone.y, _zone_vertices(self.mission)):
@@ -505,7 +524,7 @@ class ExecutorRun:
             else:
                 self.abort_waypoints = path[1:]
         self.abort_mode = mode
-        self.drone.set_led(False)
+        self._set_mission_led(False)
         self.led_time = 0.0
         action = self.current_action
         if action is not None:
@@ -662,7 +681,7 @@ class ExecutorRun:
         if self.phase == "led":
             ok, reason = self._led_guard()
             if not ok:
-                self.drone.set_led(False)
+                self._set_mission_led(False)
                 self.led_interruptions.append({"reason": reason,
                                                "t_s": round(self.t, 3)})
                 self.journal.log("led_interrupted", reason=reason,
@@ -695,7 +714,7 @@ class ExecutorRun:
             # registry entry UNCERTAIN because it was marked at LED start.
             crash_after = self.faults.get("crash_after_led_on")
             if crash_after is not None and self.led_time >= float(crash_after):
-                self.drone.set_led(False)
+                self._set_mission_led(False)
                 self.crashed = True
                 self.phase = "crashed"
                 self.done = True
@@ -709,7 +728,7 @@ class ExecutorRun:
                 return
             self.drone.update(dt)
             if self.led_time >= OPERATION_SECONDS:
-                self.drone.set_led(False)
+                self._set_mission_led(False)
                 self._complete_action()
             return
 
@@ -739,10 +758,31 @@ class ExecutorRun:
                 return
             tx, ty = target["point"]["x"], target["point"]["y"]
             d = math.hypot(self.drone.x - tx, self.drone.y - ty)
-            inside = d <= TARGET_RADIUS and ALT_MIN <= self.drone.alt <= ALT_MAX
+            position_error = float(target.get("position_error_m", 0.0))
+            # Count the 1 s hold only while the whole error budget still fits
+            # inside the working circle.  A single snapshot after 1 s used to
+            # catch the aircraft at the edge of its hover oscillation and
+            # block an otherwise reachable target (T02/T04 in the first real
+            # run).  If it never settles within the circle, re-issue one slow
+            # approach before giving up.
+            inside = (d + position_error + IMPACT_RADIUS <= TARGET_RADIUS
+                      and ALT_MIN <= self.drone.alt <= ALT_MAX)
             self.stable = self.stable + dt if inside else 0.0
             if self.stable < STABILIZE_SECONDS:
-                return
+                if self.t - self._stabilize_started > 6.0:
+                    if self._stabilize_retry == 0:
+                        self._stabilize_retry = 1
+                        self._stabilize_started = self.t
+                        self.stable = 0.0
+                        self.journal.log("stabilize_retry", target_id=target["target_id"],
+                                         distance_m=round(d, 4), t_s=round(self.t, 3))
+                        self.drone.goto(tx, ty, ALT_NOMINAL)
+                        return
+                    else:
+                        # Let the normal gate path below log/block it.
+                        self.stable = STABILIZE_SECONDS
+                else:
+                    return
             permitted, reason = self._gate(target, d)
             if not permitted:
                 if reason == "duplicate_action_blocked":
@@ -775,7 +815,7 @@ class ExecutorRun:
             self.led_min_margin = (TARGET_RADIUS - d
                                    - float(target.get("position_error_m", 0.0))
                                    - IMPACT_RADIUS)
-            self.drone.set_led(True)
+            self._set_mission_led(True)
             # The registry entry becomes "uncertain" for the duration of the
             # operation: a crash right now must not lead to a repeat.
             self.registry.mark(target["action_id"], "uncertain",

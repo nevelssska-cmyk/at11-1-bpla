@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from shared.contracts import write_json
 from shared.frames import LocalFrame
-from sim.drone import LED_OFF_RGB, Drone, DroneRig
+from sim.drone import (LED_MISSION_ON_RGB, LED_OFF_RGB, LED_ON_RGB, Drone,
+                       DroneRig)
 from sim.executor import ExecutorRun
 from tests.cases import build_bench_mission
 
@@ -35,6 +36,21 @@ def test_reset_turns_the_payload_off_again():
 
     assert rig.led_on is False
     assert _rgb(rig.led.color) == LED_OFF_RGB
+
+
+def test_mission_led_is_red_and_system_colours_stay_unchanged():
+    rig = DroneRig()
+    rig.set_led(True)
+    assert _rgb(rig.led.color) == LED_ON_RGB
+    rig.set_mission_led(True)
+    assert rig.led_on is True
+    assert _rgb(rig.led.color) == LED_MISSION_ON_RGB == (255, 0, 0)
+    rig.set_mission_led(False)
+    assert rig.led_on is False
+    assert _rgb(rig.led.color) == LED_OFF_RGB
+    # Ordinary/free-flight system colour is not redefined by mission LED.
+    rig.set_led(True)
+    assert _rgb(rig.led.color) == LED_ON_RGB
 
 
 def test_rejected_mission_forces_the_payload_off(tmp_path):

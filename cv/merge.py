@@ -56,8 +56,9 @@ def merge_detections(detections: list[Detection]) -> list[Observation]:
     for d in sorted(dets, key=lambda x: x.frame_id):
         placed = False
         for cluster in clusters:
-            cx = sum(o.x * o.score for o in cluster) / sum(o.score for o in cluster)
-            cy = sum(o.y * o.score for o in cluster) / sum(o.score for o in cluster)
+            weights = [max(o.score, 1e-6) for o in cluster]
+            cx = sum(o.x * w for o, w in zip(cluster, weights)) / sum(weights)
+            cy = sum(o.y * w for o, w in zip(cluster, weights)) / sum(weights)
             if math.hypot(d.x - cx, d.y - cy) <= MERGE_DISTANCE_M:
                 cluster.append(d)
                 placed = True

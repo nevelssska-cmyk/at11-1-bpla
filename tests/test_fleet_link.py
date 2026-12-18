@@ -34,6 +34,22 @@ def test_parse_interfaces_reads_the_russian_netsh_output():
     assert st.signal == "100%"
 
 
+def test_parse_interfaces_reads_localized_russian_state():
+    text = (
+        "В системе 1 интерфейс:\n"
+        "    Имя:                                Беспроводная сеть\n"
+        "    Состояние:                     Подключено\n"
+        "    SSID                   : mini2-7\n"
+        "    AP BSSID               : 88:00:33:77:4a:21\n"
+        "    Сигнал:                                     99%\n"
+    )
+    st = parse_interfaces(text)
+    assert st.connected
+    assert st.ssid == "mini2-7"
+    assert st.bssid == "88:00:33:77:4a:21"
+    assert st.signal == "99%"
+
+
 def test_parse_interfaces_handles_disconnected_adapter():
     st = parse_interfaces(NETSH_EN_DISCONNECTED)
     assert not st.connected

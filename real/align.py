@@ -22,6 +22,7 @@ from shared.world import wrap_deg
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ALIGN_PATH = PROJECT_ROOT / "state" / "real_align.json"
+MAX_ALIGN_RESIDUAL_M = 0.10
 
 
 def compute_frame(pose: Pose, start_f: tuple[float, float],
@@ -52,9 +53,23 @@ def save(frame: LocalFrame, meta: dict, path: str | Path = ALIGN_PATH) -> Path:
     return write_json(path, payload)
 
 
+def validate(meta: dict) -> None:
+    """Reject alignments whose measured start drift is too large or unknown."""
+    residual = meta.get("residual_m")
+    if residual is None:
+        raise ValueError("в файле привязки нет residual_m — выполните align заново")
+    if float(residual) > MAX_ALIGN_RESIDUAL_M:
+        raise ValueError(
+            f"снос при старте {float(residual):.3f} м больше "
+            f"{MAX_ALIGN_RESIDUAL_M:.2f} м — выполните align заново")
+
+
 def load(path: str | Path = ALIGN_PATH) -> tuple[LocalFrame, dict]:
     payload = read_json(path)
     spec = payload["frame"]
     frame = LocalFrame(str(spec["name"]), tuple(spec["origin"]),
                        float(spec["yaw_deg"]))
-    return frame, dict(payload.get("meta") or {})
+    meta = dict(payload.get("meta") or {})
+    meta.setdefault("saved_at", payload.get("saved_at"))
+    validate(meta)
+    return frame, meta

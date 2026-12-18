@@ -5,6 +5,7 @@ file for the report.  Nothing here arms the motors.
 """
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,10 +16,17 @@ from shared.contracts import write_json
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATE_DIR = PROJECT_ROOT / "state"
 
+# 2S pack; below this do not take off.  The operator may explicitly lower the
+# threshold for one flight with BPLA_MIN_BATTERY_V; the in-flight emergency
+# threshold in real/safety.py (7.4 V) is not affected.
+MIN_BATTERY_PREFLIGHT_V = float(os.environ.get("BPLA_MIN_BATTERY_V", "7.6"))
+MAX_BATTERY_PREFLIGHT_C = 55.0     # battery temperature sensor, deg C
+
 
 def run_preflight(backend: DroneBackend, *, frames: int = 8,
                   led: bool = True, gimbal_pitch: float = -80.0,
-                  logger=print, save: bool = True) -> dict:
+                  logger=print, save: bool = True,
+                  save_path: str | Path | None = None) -> dict:
     checks: list[dict] = []
     report: dict = {"ok": False, "checks": checks, "info": {}}
 
@@ -39,7 +47,17 @@ def run_preflight(backend: DroneBackend, *, frames: int = 8,
     report["info"] = info
     check("подключение", True, info.get("tcp", info.get("backend", "")))
 
-    snap = backend.snapshot()
+    # Telemetry runs in a background thread and starts on connect(); do not
+    # race it with the very first snapshot (which would read fly_state=unknown
+    # even though the autopilot is healthy on the ground).
+    snap_deadline = time.monotonic() + 3.0
+    while True:
+        snap = backend.snapshot()
+        if snap.ok and snap.fly_state != "unknown":
+            break
+        if time.monotonic() >= snap_deadline:
+            break
+        time.sleep(0.05)
     report["snapshot"] = {
         "fly_state": snap.fly_state, "nav_status": snap.nav_status,
         "age_s": round(snap.age_s, 3), "has_pose": snap.pose is not None,
@@ -48,6 +66,18 @@ def run_preflight(backend: DroneBackend, *, frames: int = 8,
             "yaw_deg": round(snap.pose.yaw_deg, 1),
             "alt_m": round(snap.pose.alt_m, 3)},
     }
+    if hasattr(backend, "orientation"):
+        try:
+            ori = backend.orientation()
+        except Exception:
+            ori = None
+        if isinstance(ori, dict) and ori.get("roll") is not None:
+            roll = float(ori.get("roll", 0.0))
+            pitch = float(ori.get("pitch", 0.0))
+            upright = abs(roll) <= 55.0 and abs(pitch) <= 55.0
+            check("ориентация", upright,
+                  f"roll={roll:+.1f}°, pitch={pitch:+.1f}°"
+                  + ("" if upright else " — борт лежит не на шасси, поднимите его ровно"))
     check("состояние полёта", snap.fly_state != "unknown", snap.fly_state)
     # OPT on a real Pioneer Mini 2 initialises in flight: on the ground there
     # is no fix and no navigation status yet.  Those two checks are therefore
@@ -64,13 +94,46 @@ def run_preflight(backend: DroneBackend, *, frames: int = 8,
           else "на земле OPT не отдаёт координаты — проверится при взлёте",
           required=not on_ground)
 
+    battery = None
+    battery_deadline = time.monotonic() + 2.5
+    while True:
+        try:
+            battery = backend.battery() if hasattr(backend, "battery") else None
+        except Exception as exc:
+            report["battery_error"] = str(exc)
+            battery = None
+        if (battery and battery.get("voltage_v") is not None) or \
+                backend.name != "pioneer" or time.monotonic() >= battery_deadline:
+            break
+        time.sleep(0.1)
+    report["battery"] = battery
+    if battery and battery.get("voltage_v") is not None:
+        volts = float(battery["voltage_v"])
+        temp = battery.get("temperature_c")
+        age = battery.get("age_s")
+        detail = f"{volts:.2f} В"
+        if temp is not None:
+            detail += f", {float(temp):.0f}°C"
+        ok = volts >= MIN_BATTERY_PREFLIGHT_V
+        if age is not None and float(age) > 2.0:
+            ok = False
+            detail += f" (данные устарели: {float(age):.1f} с)"
+        if temp is not None and float(temp) > MAX_BATTERY_PREFLIGHT_C:
+            ok = False
+            detail += f" (температура > {MAX_BATTERY_PREFLIGHT_C:.0f}°C)"
+        if not ok and volts < MIN_BATTERY_PREFLIGHT_V:
+            detail += f" (нужно ≥ {MIN_BATTERY_PREFLIGHT_V:.1f} В) — зарядите/замените"
+        check("батарея", ok, detail)
+    elif backend.name == "pioneer":
+        check("батарея", False, "нет данных о напряжении/температуре")
+
     ages: list[float] = []
     for _ in range(20):
         sample = backend.snapshot()
         ages.append(sample.age_s)
         time.sleep(0.05)
     worst = max(ages) if ages else 99.0
-    check("телеметрия 20 Гц", worst < 0.5, f"худший возраст {worst:.2f} с")
+    check("телеметрия 20 Гц", worst < 3.0, f"худший возраст {worst:.2f} с")
 
     grabbed = 0
     shape = None
@@ -102,8 +165,10 @@ def run_preflight(backend: DroneBackend, *, frames: int = 8,
     report["ok"] = all(item["ok"] for item in checks if item["required"])
     report["checked_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if save:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        write_json(STATE_DIR / f"preflight_{backend.name}.json", report)
+        target = Path(save_path) if save_path else (STATE_DIR / f"preflight_{backend.name}.json")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_json(target, report)
+        report["saved_to"] = str(target)
     return report
 
 

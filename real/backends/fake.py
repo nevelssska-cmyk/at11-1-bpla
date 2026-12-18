@@ -29,6 +29,7 @@ class FakeBackend:
         self.alt = 0.0
         self.yaw = 0.0
         self.led_on = False
+        self.led_mission = False
         self.gimbal_deg: float | None = None
         self._tx: float | None = None
         self._ty = 0.0
@@ -46,6 +47,12 @@ class FakeBackend:
 
     def describe(self) -> dict:
         return {"backend": "fake", "camera": "synthetic", "speed_m_s": self.speed}
+
+    def boot_count(self) -> int | None:
+        return None
+
+    def battery(self) -> dict | None:
+        return {"voltage_v": 8.4, "temperature_c": 30.0, "age_s": 0.0}
 
     # ------------------------------------------------------------------ #
     def arm(self) -> bool:
@@ -81,6 +88,11 @@ class FakeBackend:
 
     def set_led(self, on: bool) -> None:
         self.led_on = bool(on)
+        self.led_mission = False
+
+    def set_mission_led(self, on: bool) -> None:
+        self.led_on = bool(on)
+        self.led_mission = bool(on)
 
     def set_gimbal(self, pitch_deg: float) -> bool:
         self.gimbal_deg = float(pitch_deg)

@@ -26,7 +26,7 @@ class WifiStatus:
 
     @property
     def connected(self) -> bool:
-        return self.state == "connected" and bool(self.ssid)
+        return self.state in {"connected", "подключено"} and bool(self.ssid)
 
 
 def _decode(raw: bytes) -> str:
@@ -50,7 +50,12 @@ def parse_interfaces(text: str) -> WifiStatus:
         if not key or not value:
             continue
         if key in ("state", "состояние"):
-            fields.setdefault("state", value.lower())
+            state = value.lower()
+            if state.startswith("подключ"):
+                state = "connected"
+            elif state.startswith("отключ"):
+                state = "disconnected"
+            fields.setdefault("state", state)
         elif key == "ssid":
             fields.setdefault("ssid", value)
         elif key in ("ap bssid", "bssid", "ид bssid"):

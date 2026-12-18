@@ -14,6 +14,7 @@ They cover the parts where a mistake would silently corrupt a real flight:
 from __future__ import annotations
 
 import math
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,7 +99,9 @@ def test_goto_sends_the_local_target():
 def test_reset_takes_off_from_the_ground():
     backend = FakeBackend(logger=lambda *_: None)
     backend.connect()
-    drone = RealDrone(backend, LocalFrame("L_real", (0.0, 0.0), 0.0),
+    # The pad is marked at F=(0.40, 0); the navigation fix starts at (0,0),
+    # so the measured alignment puts the frame origin on that pad.
+    drone = RealDrone(backend, LocalFrame("L_real", (0.40, 0.0), 0.0),
                       logger=lambda *_: None)
     drone.connect()
     drone.reset((0.40, 0.0))
@@ -106,6 +109,18 @@ def test_reset_takes_off_from_the_ground():
     assert backend.state in {"sky", "in_sky"}
     assert drone.alt > 0.4
     assert math.dist((drone.x, drone.y), (0.40, 0.0)) < 0.16
+
+
+def test_reset_refuses_a_small_frame_shift_larger_than_tolerance():
+    """A 0.3 m shift used to pass the old 0.5 m tolerance and fly blind."""
+    backend = FakeBackend(logger=lambda *_: None)
+    backend.connect()
+    drone = RealDrone(backend, LocalFrame("L_real", (0.0, 0.0), 0.0),
+                      logger=lambda *_: None)
+    drone.connect()
+    with pytest.raises(AdapterError):
+        drone.reset((0.30, 0.0))
+    assert backend.state == "land"
 
 
 def test_reset_refuses_a_shifted_navigation_frame():
@@ -449,3 +464,318 @@ def test_fake_backend_accepts_the_camera_ip_option():
                            camera_ip="10.42.1.1:8554",
                            camera=True, logger=lambda *_: None)
     assert backend.name == "fake"
+
+
+# --------------------------------------------------------------------------- #
+# Stage A safety tightening
+# --------------------------------------------------------------------------- #
+def test_intrinsics_validation_rejects_an_unconstrained_principal_point():
+    from real.intrinsics import Intrinsics
+
+    bad = Intrinsics(fx=828.5, fy=835.2, cx=546.3, cy=308.2,
+                     width=1080, height=720, rms_px=0.24)
+    with pytest.raises(ValueError, match="principal point"):
+        bad.validate()
+    with pytest.raises(ValueError):
+        Intrinsics.from_dict({
+            "fx": 828.5, "fy": 835.2, "cx": 546.3, "cy": 308.2,
+            "width": 1080, "height": 720,
+            "dist": [-0.01, 0.6, 0.0, 0.0, -1.3],
+        })
+    good = Intrinsics(fx=897.6, fy=899.8, cx=539.5, cy=359.5,
+                      width=1080, height=720,
+                      dist=(0.0, 0.0, 0.0, 0.0, 0.0), rms_px=0.34)
+    assert good.validate() is good
+    assert good.crop_resize(640, 480).validate().width == 640
+
+
+def test_projection_respects_the_principal_point():
+    from cv.calibration import local_to_pixel, pixel_to_local
+
+    pose = {"x": 0.2, "y": 0.3, "alt": 1.2, "yaw": 0.0}
+    # At the optical centre the ground point is directly ahead of the camera.
+    loc = pixel_to_local(300.0, 200.0, pose, 500.0, tilt_deg=70.0,
+                         cx=300.0, cy=200.0)
+    assert loc is not None
+    back = local_to_pixel(loc[0], loc[1], pose, 500.0, tilt_deg=70.0,
+                          cx=300.0, cy=200.0)
+    assert back == pytest.approx((300.0, 200.0), abs=1e-6)
+    assert local_to_pixel(pose["x"], pose["y"], pose, 500.0,
+                          tilt_deg=90.0, cx=300.0, cy=200.0) == pytest.approx(
+        (300.0, 200.0), abs=1e-6)
+    # The image centre is no longer the optical axis when the principal point
+    # is shifted; ignoring it would move a ground point by tens of pixels.
+    assert local_to_pixel(loc[0], loc[1], pose, 500.0, tilt_deg=70.0) != \
+        pytest.approx((300.0, 200.0))
+
+
+def test_supervisor_lands_on_low_or_hot_battery():
+    low = SafetySupervisor().step(
+        _fake_drone(alt=1.2, battery_voltage=6.8, battery_temperature=30.0),
+        now=1.0)
+    assert (low.action, low.reason) == ("land", "battery_low")
+    hot = SafetySupervisor().step(
+        _fake_drone(alt=1.2, battery_voltage=8.2, battery_temperature=71.0),
+        now=1.0)
+    assert (hot.action, hot.reason) == ("land", "battery_hot")
+
+
+def test_preflight_refuses_a_low_battery():
+    from real.preflight import run_preflight
+
+    backend = FakeBackend(logger=lambda *_: None)
+    backend.battery = lambda: {"voltage_v": 7.5, "temperature_c": 30.0,
+                               "age_s": 0.1}
+    report = run_preflight(backend, frames=2, led=False, gimbal_pitch=-60.0,
+                           logger=lambda *_: None, save=False)
+    battery_check = next(c for c in report["checks"] if c["name"] == "батарея")
+    assert battery_check["ok"] is False
+    assert report["ok"] is False
+
+    backend.battery = lambda: {"voltage_v": 8.3, "temperature_c": 56.0,
+                               "age_s": 0.1}
+    report = run_preflight(backend, frames=2, led=False, gimbal_pitch=-60.0,
+                           logger=lambda *_: None, save=False)
+    assert next(c for c in report["checks"]
+                if c["name"] == "батарея")["ok"] is False
+
+
+def test_recon_waypoint_timeout_fails_the_run(tmp_path):
+    from sim.recon import ReconRun
+    from shared.profile import FINAL_3X3
+
+    class NeverSettles:
+        def __init__(self):
+            self.x = self.y = 0.0
+            self.alt = 1.2
+            self.yaw = 0.0
+            self.arrived = False
+            self.settled = False
+            self.speed_limit = SPEED_LIMIT
+
+        def reset(self, start):
+            self.x, self.y = float(start[0]), float(start[1])
+
+        def goto(self, x, y, alt=ALT_NOMINAL, landing=False, yaw=None):
+            pass
+
+        def update(self, dt):
+            pass
+
+    class Grabber:
+        busy = False
+        error = None
+        last_path = None
+
+        def arm(self, pose, path):
+            return True
+
+        def cancel(self):
+            pass
+
+    run = ReconRun(NeverSettles(), Grabber(), tmp_path / "run",
+                   frame=LocalFrame("L_real", (0.0, 0.0), 0.0),
+                   start=FINAL_3X3.starts["recon"],
+                   executor_start=FINAL_3X3.starts["executor"],
+                   profile=FINAL_3X3)
+    for _ in range(12):
+        run.step(5.0)
+    assert run.done and run.error and "таймаут" in run.error
+
+
+def test_pilot_lands_when_the_run_ends_with_an_error():
+    from real.runner import _pilot
+
+    class Drone:
+        connected = True
+        stale = False
+        link_alive = True
+        flying = True
+        landing = False
+        alt = 1.0
+        pose_age_s = 0.0
+        stale_reason = None
+        _nav_status = "ok"
+        battery_voltage = 8.2
+        battery_temperature = 30.0
+
+        def __init__(self):
+            self.landed = False
+
+        def update(self, dt):
+            pass
+
+        def land_in_place(self):
+            self.landed = True
+            self.flying = False
+            self.alt = 0.0
+            return True
+
+    class Run:
+        done = True
+        error = "waypoint_timeout"
+
+        def abort(self, reason):
+            pass
+
+        def step(self, dt):
+            pass
+
+    drone = Drone()
+    assert _pilot(Run(), drone, SafetySupervisor(), "test") is False
+    assert drone.landed is True
+
+
+def test_resend_triggers_on_altitude_or_yaw_not_only_horizontal():
+    backend = FakeBackend(logger=lambda *_: None)
+    backend.connect()
+    drone = RealDrone(backend, LocalFrame("L_real", (0.0, 0.0), 0.0),
+                      logger=lambda *_: None)
+    drone.connect()
+    drone.goto(0.5, 0.5, ALT_NOMINAL, yaw=30.0)
+    backend.x, backend.y = 0.5, 0.5
+    backend.alt = 0.8                 # horizontally arrived, still too low
+    drone._goto_at = time.monotonic() - 100.0
+    drone.update(0.05)
+    assert drone.arrived and not drone.settled
+    assert drone._goto_resend == 1
+    drone._goto_resend = 0
+    backend.alt = ALT_NOMINAL
+    drone.yaw = 0.0                   # heading target not reached
+    drone._goto_at = time.monotonic() - 100.0
+    drone.update(0.05)
+    assert drone.alt_reached and not drone.yaw_reached
+    assert drone._goto_resend == 1
+
+
+def test_align_validation_and_boot_session_checks(tmp_path, monkeypatch):
+    from real import align as align_mod
+    from real import runner as runner_mod
+    from real.runner import _verify_align_live
+
+    monkeypatch.setattr(runner_mod.fleet, "spec",
+                        lambda role: {"start": [0.475, 1.275]} if role == "recon" else {})
+    frame = LocalFrame("L_real", (0.2, 1.0), 0.0)
+    path = tmp_path / "align.json"
+    align_mod.save(frame, {"residual_m": 0.02, "boot_count": 7,
+                           "backend": "pioneer",
+                           "point_f": {"x": 0.475, "y": 1.275},
+                           "saved_at": "2026-12-16T10:00:00+00:00"}, path)
+    loaded, meta = align_mod.load(path)
+    assert loaded.origin == pytest.approx(frame.origin)
+    assert meta["saved_at"]
+    align_mod.save(frame, {"residual_m": 0.20, "boot_count": 7}, path)
+    with pytest.raises(ValueError):
+        align_mod.load(path)
+
+    class Board:
+        name = "pioneer"
+
+        def __init__(self, boot):
+            self.boot = boot
+
+        def boot_count(self):
+            return self.boot
+
+    meta = {"boot_count": 7, "backend": "pioneer", "point_f": {"x": 0.475, "y": 1.275},
+            "saved_at": None}
+    _verify_align_live(Board(7), meta, "recon")
+    with pytest.raises(SystemExit):
+        _verify_align_live(Board(8), meta, "recon")
+    with pytest.raises(SystemExit):
+        _verify_align_live(Board(7), {**meta, "boot_count": None}, "recon")
+    with pytest.raises(SystemExit):
+        _verify_align_live(Board(7),
+                           {**meta, "point_f": {"x": 1.5, "y": 1.5}}, "recon")
+
+
+def test_profile_defaults_to_final_3x3_for_real_commands():
+    from real.runner import _profile, build_parser
+
+    parser = build_parser()
+    ns = parser.parse_args(["align", "--point", "1.5", "1.0", "--heading", "0"])
+    assert _profile(ns).name == "final_3x3"
+    ns_fake = parser.parse_args(["recon", "--backend", "fake"])
+    assert _profile(ns_fake).name == "base"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["align", "--point", "1.5", "1.0", "--heading", "0",
+                           "--yaw-test", "90"])
+
+
+def test_pioneer_mission_led_is_red_and_system_led_keeps_its_colours():
+    from real.backends.pioneer import PioneerBackend
+
+    class DummySdk:
+        def __init__(self):
+            self.calls = []
+
+        def led_control(self, led_id, r, g, b):
+            self.calls.append((led_id, r, g, b))
+            return True
+
+    backend = PioneerBackend(camera=False, logger=lambda *_: None)
+    sdk = DummySdk()
+    backend._sdk = sdk
+    backend.set_led(True)                  # preflight/system yellow unchanged
+    assert sdk.calls[-1] == (255, 1.0, 0.75, 0.08)
+    backend.set_led(False)
+    assert sdk.calls[-1] == (255, 0.15, 0.02, 0.02)
+    backend.set_mission_led(True)          # mission execution: pure red
+    assert sdk.calls[-1] == (255, 1.0, 0.0, 0.0)
+    backend.set_mission_led(False)         # back to system off
+    assert sdk.calls[-1] == (255, 0.15, 0.02, 0.02)
+
+
+def test_fake_real_drone_routes_mission_led_separately():
+    backend = FakeBackend(logger=lambda *_: None)
+    backend.connect()
+    drone = RealDrone(backend, LocalFrame("L_real", (0.0, 0.0), 0.0),
+                      logger=lambda *_: None)
+    drone.connect()
+    drone.set_led(True)
+    assert backend.led_on is True and backend.led_mission is False
+    drone.set_mission_led(True)
+    assert backend.led_on is True and backend.led_mission is True
+    drone.set_mission_led(False)
+    assert backend.led_on is False and backend.led_mission is False
+
+
+def test_heartbeat_link_requires_a_first_ack_and_talks_to_watchdog():
+    import socket
+    import threading
+
+    from real.heartbeat import ACK, MAGIC, HeartbeatLink
+
+    link = HeartbeatLink("127.0.0.1", port=9, interval=0.1,
+                         logger=lambda *_: None)
+    assert link.alive() is False       # no status before the first ACK
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(0.5)
+    port = sock.getsockname()[1]
+    stop = threading.Event()
+
+    def echo():
+        while not stop.is_set():
+            try:
+                data, addr = sock.recvfrom(64)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if data.strip() == MAGIC:
+                sock.sendto(ACK, addr)
+
+    thread = threading.Thread(target=echo, daemon=True)
+    thread.start()
+    link = HeartbeatLink("127.0.0.1", port=port, interval=0.1,
+                         logger=lambda *_: None)
+    try:
+        assert link.start(timeout=3.0) is True
+        assert link.alive() is True
+        assert link.acked >= 1
+    finally:
+        link.stop()
+        stop.set()
+        sock.close()
+        thread.join(timeout=1.0)

@@ -29,26 +29,30 @@ def test_final_profile_geometry_is_the_printed_field():
 
 
 def test_starts_are_scaled_proportionally_from_the_base_field():
-    rx, ry = 0.95 * 3.0 / 6.0, 1.70 * 3.0 / 4.0
-    ex, ey = 3.00 * 3.0 / 6.0, 2.00 * 3.0 / 4.0
-    assert FINAL_3X3.starts["recon"] == pytest.approx((rx, ry))
-    assert FINAL_3X3.starts["executor"] == pytest.approx((ex, ey))
+    # Both take-off pads are in the free strip between rows, away from beds.
+    assert FINAL_3X3.starts["recon"] == pytest.approx((0.475, 1.0))
+    assert FINAL_3X3.starts["executor"] == pytest.approx((1.5, 1.0))
 
 
 def test_final_profile_is_a_tilted_camera_survey():
-    assert FINAL_3X3.tilt_deg == pytest.approx(30.0)
-    assert FINAL_3X3.gimbal_deg == pytest.approx(30.0)
+    assert FINAL_3X3.tilt_deg == pytest.approx(70.0)
+    assert FINAL_3X3.gimbal_deg == pytest.approx(-60.0)
     assert (FINAL_3X3.field_w, FINAL_3X3.field_h) == (3.0, 3.0)
     assert FINAL_3X3.alt_nominal == pytest.approx(1.2)
     assert len(FINAL_3X3.scan_path) == 9
-    assert FINAL_3X3.calib_point == pytest.approx((1.20, 0.45))
+    assert FINAL_3X3.scan_yaws == pytest.approx((0.0,) * 9)
+    assert FINAL_3X3.calib_point == pytest.approx((1.50, 1.00))
+    assert FINAL_3X3.calib_alt == pytest.approx(1.25)
 
 
 def test_recon_scan_stays_clear_of_the_forbidden_zone():
-    path = list(FINAL_3X3.scan_path) + [FINAL_3X3.calib_point]
+    path = list(FINAL_3X3.scan_path) + [
+        FINAL_3X3.calib_point, FINAL_3X3.starts["recon"]]
     for x, y in path:
-        # stations may sit just outside the printed sheet (south side, y=-0.6)
-        assert -0.8 <= x <= 3.8 and -0.8 <= y <= 3.8
+        # The arena net is 0.10 m outside every edge of the 3x3 m sheet:
+        # every survey point and leg stays well inside the sheet, never in
+        # the old free-floor strip south of it (y < 0).
+        assert 0.40 <= x <= 2.60 and 0.40 <= y <= 2.60, (x, y)
         assert distance_to_polygon(x, y, FINAL_3X3.no_fly) > FORBIDDEN_EXPANSION
     from cv.planner import safe_leg
     for a, b in zip(path, path[1:]):
@@ -59,7 +63,8 @@ def test_recon_scan_stays_clear_of_the_forbidden_zone():
 def _plot_quad(plot, station, profile=FINAL_3X3):
     s = 0.5
     w, h = plot.get("outer_w", 0.567), plot.get("outer_h", 0.463)
-    pose = {"x": station[0], "y": station[1], "alt": profile.alt_nominal, "yaw": 0.0}
+    yaw = float(station[2]) if len(station) > 2 else 0.0
+    pose = {"x": station[0], "y": station[1], "alt": profile.alt_nominal, "yaw": yaw}
     quad = []
     for dx, dy in ((-s * w, -s * h), (s * w, -s * h), (s * w, s * h), (-s * w, s * h)):
         px = local_to_pixel(plot["x"] + dx, plot["y"] + dy, pose, camera_f_px(IMG_W),
@@ -72,9 +77,11 @@ def _plot_quad(plot, station, profile=FINAL_3X3):
 
 def test_tilted_scan_covers_every_plot_with_enough_resolution():
     f_px = camera_f_px(IMG_W)
+    stations = [(x, y, yaw) for (x, y), yaw in
+                zip(FINAL_3X3.scan_path, FINAL_3X3.scan_yaws)]
     for plot in FINAL_3X3.plots:
         covered = False
-        for station in FINAL_3X3.scan_path:
+        for station in stations:
             quad = _plot_quad(plot, station)
             if quad is None:
                 continue
@@ -90,9 +97,10 @@ def test_tilted_scan_covers_every_plot_with_enough_resolution():
             dx = plot["x"] - station[0]
             dy = plot["y"] - station[1]
             slant = math.sqrt(dx * dx + dy * dy + FINAL_3X3.alt_nominal ** 2)
-            cube_px = 0.03 * f_px / slant
+            # One yellow dot / flower mark must stay resolvable in the frame.
+            dot_px = 0.03 * f_px / slant
             if (0.004 <= area_frac <= 0.35 and max(sides) / min(sides) <= 2.2
-                    and cube_px >= 7.0):
+                    and dot_px >= 7.0):
                 covered = True
                 break
         assert covered, plot["id"]
@@ -101,7 +109,7 @@ def test_tilted_scan_covers_every_plot_with_enough_resolution():
 def test_calibration_station_sees_printed_markers():
     from cv.calibration import local_to_pixel as l2p
     pose = {"x": FINAL_3X3.calib_point[0], "y": FINAL_3X3.calib_point[1],
-            "alt": FINAL_3X3.alt_nominal, "yaw": 0.0}
+            "alt": FINAL_3X3.calib_alt or FINAL_3X3.alt_nominal, "yaw": 0.0}
     seen = []
     for table in (FINAL_3X3.calib_markers, FINAL_3X3.check_markers):
         for name, (mx, my, _rgb) in table.items():
@@ -111,7 +119,7 @@ def test_calibration_station_sees_printed_markers():
             if all(p is not None and 4 <= p[0] <= IMG_W - 4 and 4 <= p[1] <= IMG_H - 4
                    for p in quad):
                 seen.append(name)
-    assert len(seen) >= 3 and {"O1", "O2", "K1"} <= set(seen)
+    assert len(seen) >= 2 and {"K1", "K2"} <= set(seen)
 
 
 def test_base_profile_is_unchanged():
@@ -200,8 +208,9 @@ def test_anchored_calibration_checks_markers_and_fits_the_camera_tilt():
     anchor = LocalFrame("L_real", (0.475, 1.275), 0.0)
     station = FINAL_3X3.calib_point
     lx, ly = anchor.to_local(*station)
-    pose = {"x": lx, "y": ly, "alt": FINAL_3X3.alt_nominal, "yaw": 0.0}
-    truth_tilt = 27.5          # the profile says 30: the fit must find the truth
+    pose = {"x": lx, "y": ly,
+            "alt": FINAL_3X3.calib_alt or FINAL_3X3.alt_nominal, "yaw": 0.0}
+    truth_tilt = 72.5          # the profile says 70: the fit must find the truth
     from cv.calibration import local_to_pixel as l2p
     img = np.full((IMG_H, IMG_W, 3), 255, np.uint8)
     drawn = 0
@@ -218,62 +227,113 @@ def test_anchored_calibration_checks_markers_and_fits_the_camera_tilt():
             c = l2p(*anchor.to_local(mx, my), pose, f_px, tilt_deg=truth_tilt)
             _draw_anchored_marker(img, c, quad)
             drawn += 1
-    assert drawn >= 3
+    assert drawn >= 2
 
     cal = calibrate(img, pose, f_px, profile=FINAL_3X3, anchor=anchor)
     assert cal.anchored
     assert cal.tilt_deg == pytest.approx(truth_tilt, abs=0.4)
     assert cal.worst_check_mm < 15.0
-    assert set(cal.check_errors_mm) == {"O1", "O2", "K1"}
+    assert set(cal.check_errors_mm) == {"K1", "K2"}
     # the transform is exactly the measured alignment
     ax, ay = apply_similarity(cal.transform, lx, ly)
     assert (ax, ay) == pytest.approx(station, abs=1e-9)
 
 
-def test_printed_plot_rectangle_and_class_mark_are_read():
+def _draw_yellow_dots(img: np.ndarray, x0: int, y0: int, x1: int, y1: int,
+                      step: float = 5.0) -> None:
+    for r in range(5):
+        for c in range(5):
+            u = int(round(x0 + (c + 0.5) * (x1 - x0) / step))
+            v = int(round(y0 + (r + 0.5) * (y1 - y0) / step))
+            cv2.circle(img, (u, v), 2, (0, 220, 245), -1)
+
+
+def test_printed_plot_with_yellow_dots_is_class_a():
     img = np.full((IMG_H, IMG_W, 3), (175, 208, 220), np.uint8)   # beige sheet
     cv2.rectangle(img, (100, 120), (316, 296), (142, 181, 179), -1)  # sage plot fill
-    cv2.circle(img, (208, 208), 9, (30, 30, 220), -1)            # red mark = class A
-    rects = detect_plot_rects(img)
-    assert len(rects) == 1
-    assert rects[0]["u"] == pytest.approx(208, abs=3)
-    assert rects[0]["v"] == pytest.approx(208, abs=3)
+    _draw_yellow_dots(img, 100, 120, 316, 296)
     dets = detect_printed_plots(img, "f001", FINAL_3X3.mark_classes)
     assert len(dets) == 1 and dets[0].klass == "A"
+    assert dets[0].score >= 0.004
 
 
-def test_printed_plot_without_a_mark_is_not_a_target():
+def test_printed_plain_green_plot_is_class_b():
     img = np.full((IMG_H, IMG_W, 3), (175, 208, 220), np.uint8)
     cv2.rectangle(img, (100, 120), (316, 296), (142, 181, 179), -1)
-    assert detect_printed_plots(img, "f001", FINAL_3X3.mark_classes) == []
-
-
-def test_printed_profile_knows_three_cm_cubes_and_green_is_class_u():
-    assert FINAL_3X3.mark_kind == "cube"
-    assert FINAL_3X3.mark_size_m == pytest.approx(0.03)
-    assert set(FINAL_3X3.mark_classes) == {"A", "B", "U"}
-    r, g, b = FINAL_3X3.mark_classes["U"]
-    assert g > r + 100 and g > b + 100      # green cube
-
-
-def test_green_cube_is_read_as_u_and_plant_artwork_is_ignored():
-    img = np.full((IMG_H, IMG_W, 3), (175, 208, 220), np.uint8)
-    cv2.rectangle(img, (100, 120), (316, 296), (142, 181, 179), -1)
-    # plant-like artwork: print greens (hue ~69, sat ~100, val ~80-150)
+    # plant-like artwork without yellow flowers stays plain green B
     cv2.circle(img, (150, 200), 34, (60, 110, 70), -1)
     cv2.circle(img, (270, 170), 26, (57, 79, 48), -1)
-    # a plot with plant artwork but no cube is not a target
-    assert detect_printed_plots(img, "f001", FINAL_3X3.mark_classes) == []
-    # a bright saturated green cube, ~3 cm at 1.2 m altitude (~11 px)
-    cv2.rectangle(img, (203, 203), (214, 214), (0, 200, 0), -1)
-    dets = detect_printed_plots(img, "f002", FINAL_3X3.mark_classes)
-    assert len(dets) == 1 and dets[0].klass == "U"
+    dets = detect_printed_plots(img, "f001", FINAL_3X3.mark_classes)
+    assert len(dets) == 1 and dets[0].klass == "B"
+    assert dets[0].score < 0.004
 
 
-@pytest.mark.parametrize("klass,bgr", [("A", (30, 30, 220)), ("B", (200, 70, 30))])
-def test_red_and_blue_cubes_are_read(klass, bgr):
-    img = np.full((IMG_H, IMG_W, 3), (175, 208, 220), np.uint8)
-    cv2.rectangle(img, (100, 120), (316, 296), (142, 181, 179), -1)
-    cv2.circle(img, (208, 208), 7, bgr, -1)
-    dets = detect_printed_plots(img, "f003", FINAL_3X3.mark_classes)
-    assert len(dets) == 1 and dets[0].klass == klass
+def test_split_fiducial_cells_are_still_detected():
+    """Sharp print/blur can separate the two dark cells by a white gap."""
+    img = np.full((IMG_H, IMG_W, 3), 235, np.uint8)
+    cx, cy, size = 300.0, 220.0, 50.0
+    # TL and BR cells with a visible 2px white gap around the centre
+    cv2.rectangle(img, (int(cx - 20), int(cy - 20)),
+                  (int(cx - 2), int(cy - 2)), (20, 20, 20), -1)
+    cv2.rectangle(img, (int(cx + 2), int(cy + 2)),
+                  (int(cx + 20), int(cy + 20)), (20, 20, 20), -1)
+    found = detect_fiducials(img)
+    assert len(found) == 1
+    assert found[0]["u"] == pytest.approx(cx, abs=1.5)
+    assert found[0]["v"] == pytest.approx(cy, abs=1.5)
+    assert found[0]["size_px"] == pytest.approx(size, abs=6.0)
+
+
+def test_anchored_calibration_rejects_a_shifted_k2_marker():
+    """K1/K2 check is independent: a bogus second marker cannot pass."""
+    f_px = camera_f_px(IMG_W)
+    anchor = LocalFrame("L_real", (0.475, 1.275), 0.0)
+    station = FINAL_3X3.calib_point
+    lx, ly = anchor.to_local(*station)
+    pose = {"x": lx, "y": ly,
+            "alt": FINAL_3X3.calib_alt or FINAL_3X3.alt_nominal, "yaw": 0.0}
+    truth_tilt = 72.5
+    from cv.calibration import local_to_pixel as l2p
+    img = np.full((IMG_H, IMG_W, 3), 255, np.uint8)
+    shifted = {"K1": (0.98, 1.92), "K2": (2.07, 1.40)}   # K2 moved by 35 cm
+    for name, (mx, my) in shifted.items():
+        quad = []
+        for dx, dy in ((-0.06, -0.06), (0.06, -0.06), (0.06, 0.06), (-0.06, 0.06)):
+            ax, ay = anchor.to_local(mx + dx, my + dy)
+            quad.append(l2p(ax, ay, pose, f_px, tilt_deg=truth_tilt))
+        if any(p is None or not (4 <= p[0] <= IMG_W - 4 and 4 <= p[1] <= IMG_H - 4)
+               for p in quad):
+            continue
+        c = l2p(*anchor.to_local(mx, my), pose, f_px, tilt_deg=truth_tilt)
+        _draw_anchored_marker(img, c, quad)
+    with pytest.raises(CalibrationError):
+        calibrate(img, pose, f_px, profile=FINAL_3X3, anchor=anchor)
+
+
+def test_real_field_frame_plot_detection_regression():
+    from pathlib import Path
+    real_frame = (Path(__file__).resolve().parent.parent / "runs" /
+                  "real_recon_20261216_123343_410661" / "frames" / "f002.png")
+    if not real_frame.exists():
+        pytest.skip("real field frame not present")
+    img = cv2.imread(str(real_frame))
+    assert img is not None
+    plots = detect_printed_plots(img, "f002", FINAL_3X3.mark_classes)
+    assert len(plots) == 2
+    assert {p.klass for p in plots} == {"A", "B"}
+
+
+def test_printed_profile_uses_plot_pattern_classes_and_keeps_nfz():
+    assert FINAL_3X3.mark_kind == "plot_pattern"
+    assert FINAL_3X3.mark_size_m == pytest.approx(0.0)
+    classes = dict(FINAL_3X3.plot_classes)
+    assert set(classes) == {p["id"] for p in FINAL_3X3.plots}
+    assert classes["R2C3"] == "U" and classes["R1C2"] == "B"
+    # total classes include the two A plots inside NFZ too: 8 A, 1 B, 1 U
+    assert sum(1 for v in classes.values() if v == "A") == 8
+    assert sum(1 for v in classes.values() if v == "B") == 1
+    assert sum(1 for v in classes.values() if v == "U") == 1
+    # R1C3 and R1C4 carry yellow dots (A) but sit inside the forbidden zone.
+    assert classes["R1C3"] == "A" and classes["R1C4"] == "A"
+    nfz = {p["id"] for p in FINAL_3X3.plots if p.get("in_no_fly")}
+    assert nfz == {"R1C3", "R1C4"}

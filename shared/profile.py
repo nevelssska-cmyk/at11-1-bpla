@@ -36,13 +36,15 @@ class FieldProfile:
     lanes_y: tuple[float, ...] = ()
     columns_x: tuple[float, ...] = ()
     scan_path: tuple[tuple[float, float], ...] = ()
+    scan_yaws: tuple[float, ...] = ()     # field-frame yaw per scan point, if any
     calib_point: tuple[float, float] = (0.8, 0.8)
     calib_alt: float | None = None
     starts: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     plots: tuple[dict, ...] = ()
     mark_classes: Mapping[str, tuple[int, int, int]] = field(default_factory=dict)
-    mark_kind: str = "flat"              # "cube" on the printed field: 3 cm colour cubes
+    mark_kind: str = "flat"              # "plot_pattern" on the printed field: fixed plot classes
     mark_size_m: float = 0.0
+    plot_classes: Mapping[str, str] = field(default_factory=dict)  # plot_id -> "A"/"B"
 
     def to_dict(self) -> dict:
         return {
@@ -76,13 +78,9 @@ BASE_PROFILE = FieldProfile(
     starts={"recon": (0.95, 1.70), "executor": (3.00, 2.00)},
 )
 
-# Default class mark colours for the printed field (RGB).  The printed plots
-# themselves are all alike; the class is read from the mark placed on them.
-DEFAULT_MARK_CLASSES: dict[str, tuple[int, int, int]] = {
-    "A": (220, 30, 30),      # red cube
-    "B": (30, 70, 200),      # blue cube
-    "U": (0, 200, 0),        # green cube (bright saturated green, unlike the printed plants)
-}
+# Legacy colour-mark API used by the simulator profile only.  The printed
+# field class comes from the printed plot pattern (plot_classes), not cubes.
+DEFAULT_MARK_CLASSES: dict[str, tuple[int, int, int]] = {}
 
 
 def load_final_3x3(path: str | Path | None = None) -> FieldProfile:
@@ -101,8 +99,12 @@ def load_final_3x3(path: str | Path | None = None) -> FieldProfile:
               for role, v in starts_raw.items()
               if isinstance(v, dict) and "x" in v and "y" in v}
     scan = data.get("scan", {})
-    path_pts = tuple((float(p[0]), float(p[1])) for p in scan.get("path", []))
-    calib_point = tuple(scan.get("calib_point", [1.5, 1.53]))
+    raw_path = list(scan.get("path", []))
+    path_pts = tuple((float(p[0]), float(p[1])) for p in raw_path)
+    scan_yaws = (tuple(float(p[2]) for p in raw_path)
+                 if raw_path and all(len(p) >= 3 for p in raw_path) else ())
+    calib_point = tuple(scan.get("calib_point", [1.5, 0.5]))
+    alt_m = float(scan.get("alt_m", _w.ALT_NOMINAL))
     mark = data.get("mark_classes") or DEFAULT_MARK_CLASSES
     marks = {str(k): tuple(int(c) for c in v) for k, v in dict(mark).items()}
     no_fly = tuple((float(p["x"]), float(p["y"])) for p in data.get("no_fly", []))
@@ -117,13 +119,14 @@ def load_final_3x3(path: str | Path | None = None) -> FieldProfile:
         marker_kind="fiducial",
         plot_size=float(scan.get("plot_size", 0.567)),
         marker_size=float(next(iter(markers.values()), {}).get("size_m", 0.12)),
-        alt_nominal=_w.ALT_NOMINAL,
+        alt_nominal=alt_m,
         tilt_deg=float(scan.get("tilt_deg", data.get("tilt_deg", 90.0))),
         gimbal_deg=(float(scan["gimbal_deg"]) if scan.get("gimbal_deg") is not None
                     else None),
         lanes_y=tuple(float(v) for v in scan.get("lanes_y", [])),
         columns_x=tuple(float(v) for v in scan.get("columns_x", [])),
         scan_path=path_pts,
+        scan_yaws=scan_yaws,
         calib_point=(float(calib_point[0]), float(calib_point[1])),
         calib_alt=(float(scan["calib_alt_m"]) if scan.get("calib_alt_m") is not None else None),
         starts=starts,
@@ -131,6 +134,7 @@ def load_final_3x3(path: str | Path | None = None) -> FieldProfile:
         mark_classes=marks,
         mark_kind=str(data.get("mark_kind", "flat")),
         mark_size_m=float(data.get("mark_size_m", 0.0) or 0.0),
+        plot_classes={str(k): str(v) for k, v in dict(data.get("plot_classes") or {}).items()},
     )
 
 

@@ -11,9 +11,11 @@ from shared.world import (
 )
 
 DRONE_SCALE = 1.6
-# Payload indicator ("operation" LED).  The off colour is the power-on state.
+# System/status LED colours (free flight, preflight, power-on state).  The
+# mission executor uses the separate red operation colour below.
 LED_ON_RGB = (80, 235, 110)
 LED_OFF_RGB = (120, 40, 40)
+LED_MISSION_ON_RGB = (255, 0, 0)
 ROLE_COLORS = {
     "free": (232, 128, 32),
     "recon": (245, 196, 48),
@@ -46,6 +48,7 @@ class DroneRig:
                           position=(0, -0.035, 0), color=color.rgb32(*LED_OFF_RGB))
         self.role = "free"
         self.led_on = False
+        self.led_mission = False
         self.set_led(False)
 
     def set_role(self, role: str) -> None:
@@ -59,7 +62,19 @@ class DroneRig:
 
     def set_led(self, on: bool) -> None:
         self.led_on = bool(on)
+        self.led_mission = False
         self.led.color = color.rgb32(*(LED_ON_RGB if self.led_on else LED_OFF_RGB))
+
+    def set_mission_led(self, on: bool) -> None:
+        """Mission execution LED (red for the 2 s operation).
+
+        System colours stay unchanged: switching the mission LED off restores
+        the normal power-on/standby colour.
+        """
+        self.led_on = bool(on)
+        self.led_mission = bool(on)
+        self.led.color = color.rgb32(
+            *(LED_MISSION_ON_RGB if self.led_on else LED_OFF_RGB))
 
     def spin(self, dt: float) -> None:
         for r in self.rotors:
@@ -82,9 +97,12 @@ class Drone:
         self.valt = 0.0
         self.target: tuple[float, float] | None = None
         self.target_alt = ALT_NOMINAL
+        self.target_yaw: float | None = None
         self.landing = False
         self.arrived = True
         self.alt_reached = True
+        self.yaw_reached = True
+        self.settled = True
         self.last_pose_wall = time.time()
         self.rig.set_pose(self.x, self.y, self.alt, self.yaw)
         self.rig.set_led(False)
@@ -108,12 +126,22 @@ class Drone:
         """
         self.rig.set_led(on)
 
+    def set_mission_led(self, on: bool) -> None:
+        """Mission execution LED; falls back to set_led for simple stubs."""
+        setter = getattr(self.rig, "set_mission_led", None)
+        if callable(setter):
+            setter(on)
+        else:
+            self.rig.set_led(on)
+
     def goto(self, x: float, y: float, alt: float = ALT_NOMINAL,
-             landing: bool = False) -> None:
+             landing: bool = False, yaw: float | None = None) -> None:
         self.target = (x, y)
         self.target_alt = alt
+        self.target_yaw = None if yaw is None else float(yaw)
         self.landing = landing
         self.arrived = False
+        self.yaw_reached = self.target_yaw is None
 
     def distance_to(self, x: float, y: float) -> float:
         return math.hypot(x - self.x, y - self.y)
@@ -160,11 +188,20 @@ class Drone:
             self.alt = max(ALT_MIN, min(ALT_MAX, self.alt))
 
         speed = math.hypot(self.vx, self.vy)
-        if speed > 0.02:
+        if self.target_yaw is not None:
+            delta = (self.target_yaw - self.yaw + 180.0) % 360.0 - 180.0
+            self.yaw += delta * min(1.0, 6.0 * dt)
+            self.yaw = (self.yaw + 180.0) % 360.0 - 180.0
+            self.yaw_reached = abs(delta) <= 3.0
+        elif speed > 0.02:
             target_yaw = math.degrees(math.atan2(self.vx, self.vy))
             delta = (target_yaw - self.yaw + 180.0) % 360.0 - 180.0
             self.yaw += delta * min(1.0, 8.0 * dt)
             self.yaw = (self.yaw + 180.0) % 360.0 - 180.0
+            self.yaw_reached = True
+        else:
+            self.yaw_reached = True
+        self.settled = self.arrived and self.alt_reached and self.yaw_reached
 
         self.rig.set_pose(self.x, self.y, self.alt, self.yaw)
         self.rig.spin(dt)

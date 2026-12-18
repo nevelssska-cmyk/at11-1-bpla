@@ -126,7 +126,7 @@ def ensure_stream(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
 
 def ensure_watchdog(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
                     key: str | Path | None = None, port: int = 9999,
-                    timeout: float = 2.0, logger=print,
+                    timeout: float = 10.0, logger=print,
                     known_hosts: str | Path | None = None) -> bool:
     """Start ``watchdog.py`` on the board if it is not running."""
     if not ssh_ready(host, user, key, known_hosts=known_hosts):
@@ -137,14 +137,18 @@ def ensure_watchdog(host: str = DEFAULT_HOST, user: str = DEFAULT_USER,
     if not copy(host, user, key, local, remote, known_hosts=known_hosts):
         logger("[onboard] не удалось скопировать watchdog.py")
         return False
-    # always restart so the board runs the current watchdog version
-    run(host, user, key, 'pkill -f "[a]t11_watchdog.py"', known_hosts=known_hosts)
-    time.sleep(0.5)
-    cmd = (f"cd {REMOTE_DIR} && setsid nohup python3 at11_watchdog.py "
-           f"--port {int(port)} --timeout {float(timeout)} "
-           f"> /tmp/at11_wd.log 2>&1 < /dev/null & sleep 2; "
-           f'pgrep -f "^python3 at11_watchdog.py" >/dev/null && echo AT11_WD_UP')
-    rc, out, err = run(host, user, key, cmd, timeout=20, known_hosts=known_hosts)
+    launcher_local = ONBOARD_DIR / "start_watchdog.py"
+    launcher_remote = f"{REMOTE_DIR}/start_watchdog.py"
+    if not copy(host, user, key, launcher_local, launcher_remote,
+                known_hosts=known_hosts):
+        logger("[onboard] не удалось скопировать start_watchdog.py")
+        return False
+    # Always restart so the board runs the current watchdog and a previous
+    # flight's landed=True latch is cleared.
+    rc, out, err = run(
+        host, user, key,
+        f"python3 {launcher_remote} --port {int(port)} --timeout {float(timeout)}",
+        timeout=12, known_hosts=known_hosts)
     if "AT11_WD_UP" in out:
         logger("[onboard] сторож запущен")
         return True

@@ -16,7 +16,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from cv.calibration import Calibration, CalibrationError, calibrate, pixel_to_local
+import numpy as np
+
+from cv.calibration import (Calibration, CalibrationError, calibrate,
+                            calibration_quality_errors, local_to_pixel,
+                            pixel_to_local)
 from cv.detect import detect_plots
 from cv.image_io import read_image
 from cv.merge import merge_detections
@@ -75,11 +79,91 @@ def _image(run_dir: Path, meta: dict):
     return image
 
 
+def _projected_plot_detections(img, meta: dict, calibration: Calibration,
+                               tilt_used: float, prof: FieldProfile,
+                               cx, cy, frame_id: str):
+    """Detect the fixed printed plots by projecting the known field layout.
+
+    The real plot fill is close in colour to the paper and is broken up by
+    plant artwork, so a pure colour contour detector misses most plots.  The
+    layout is fixed and known from the profile; projecting each plot's corners
+    with the calibrated camera model and checking the image inside that quad
+    for dark/green fill and yellow dots gives stable detections.
+    """
+    import cv2
+    import math
+    from cv.detect import Detection
+
+    if not prof.plots:
+        return []
+    scale, yaw_deg, tx, ty = calibration.transform
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    h, w = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    b, g, r = [ch.astype(np.int16) for ch in cv2.split(img)]
+    exg = 2 * g - r - b
+    med = float(np.median(gray))
+    fill_mask = ((gray < 0.88 * med) | (exg > 10)).astype(np.uint8)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    yellow = cv2.inRange(hsv, (15, 75, 130), (45, 255, 255))
+
+    def f_to_l(fx: float, fy: float) -> tuple[float, float]:
+        dx, dy = (fx - tx) / scale, (fy - ty) / scale
+        return dx * c + dy * s, -dx * s + dy * c
+
+    out = []
+    pose = meta["pose"]
+    for plot in prof.plots:
+        px, py = float(plot["x"]), float(plot["y"])
+        pw, ph = float(plot["w"]), float(plot["h"])
+        quad = []
+        for dx, dy in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)):
+            lx, ly = f_to_l(px + dx * pw, py + dy * ph)
+            q = local_to_pixel(lx, ly, pose, calibration.f_px,
+                               tilt_deg=tilt_used, cx=cx, cy=cy,
+                               width=w, height=h)
+            if q is None:
+                quad = []
+                break
+            quad.append((float(q[0]), float(q[1])))
+        if not quad:
+            continue
+        # expected quad area and visible fraction
+        area_exp = 0.5 * abs(sum(quad[i][0] * quad[(i + 1) % 4][1]
+                                 - quad[(i + 1) % 4][0] * quad[i][1]
+                                 for i in range(4)))
+        if area_exp < 1500:
+            continue
+        mask = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(mask, [np.round(quad).astype(np.int32)], 1)
+        visible = int(mask.sum())
+        if visible < 0.08 * area_exp or visible < 450:
+            continue
+        pixels = mask.astype(bool)
+        fill_frac = float(fill_mask[pixels].mean())
+        if fill_frac < 0.12:
+            continue
+        yellow_frac = float((yellow[pixels] > 0).mean())
+        klass = "A" if yellow_frac >= 0.004 else "B"
+        cu = sum(p[0] for p in quad) / 4.0
+        cv_ = sum(p[1] for p in quad) / 4.0
+        out.append(Detection(
+            klass=klass, u=float(cu), v=float(cv_), score=float(yellow_frac),
+            color_fraction=float(yellow_frac), shape_score=1.0,
+            frame_id=frame_id,
+            details={"source": "projected_plot",
+                     "plot_id": str(plot["id"]),
+                     "quad_px": [[round(x, 2), round(y, 2)] for x, y in quad],
+                     "yellow_frac": round(yellow_frac, 4)}))
+    return out
+
+
 def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | None = None,
                  mission_dir: str | Path | None = None,
                  budget_s: float = EXEC_LIMIT_SECONDS,
                  profile: FieldProfile | str | None = None,
-                 anchor=None) -> PipelineResult:
+                 anchor=None,
+                 allow_failed: bool = False) -> PipelineResult:
     started = time.time()
     run_dir = Path(run_dir)
     mission_dir = Path(mission_dir) if mission_dir else MISSIONS_DIR
@@ -92,7 +176,7 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
     start_point = run.get("executor_start_f")
     executor_start = ((float(start_point["x"]), float(start_point["y"]))
                       if start_point is not None else HOME)
-    if run.get("failed"):
+    if run.get("failed") and not allow_failed:
         raise PipelineError(f"recon run failed: {run.get('error')}")
     frame_ids = [f for f in run.get("frames", []) if f != "calib"]
     if not frame_ids:
@@ -101,18 +185,51 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
     calib_meta = _frame_meta(run_dir, "calib")
     calib_img = _image(run_dir, calib_meta)
     _progress(progress, "калибровка кадра", 0.10)
-    try:
-        calibration: Calibration = calibrate(
-            calib_img, calib_meta["pose"],
-            f_px=(calib_meta.get("camera") or {}).get("f_px"),
-            profile=prof, anchor=anchor)
-    except CalibrationError as exc:
-        raise PipelineError(str(exc)) from exc
+    # The dedicated calibration hover can miss the printed squares at the
+    # frame edge when the pad anchor is a few centimetres off.  The same
+    # squares are visible in scan frames; try them as independent calibration
+    # candidates and keep the one that resolves the most markers.
+    calibration: Calibration | None = None
+    calib_error: Exception | None = None
+    used_calib_id = "calib"
+    candidates = [("calib", calib_meta, calib_img)]
+    for fid in frame_ids:
+        try:
+            meta = _frame_meta(run_dir, fid)
+            img = _image(run_dir, meta)
+        except Exception:
+            continue
+        candidates.append((fid, meta, img))
+    for fid, meta, img in candidates:
+        cam = meta.get("camera") or {}
+        try:
+            cand = calibrate(
+                img, meta["pose"],
+                f_px=cam.get("f_px"),
+                profile=prof, anchor=anchor,
+                cx=cam.get("cx"), cy=cam.get("cy"))
+        except CalibrationError as exc:
+            calib_error = calib_error or exc
+            continue
+        if calibration is None:
+            calibration, used_calib_id = cand, fid
+            continue
+        # Prefer a candidate that actually resolved both controller squares.
+        def _score(cal: Calibration) -> tuple[int, float]:
+            finite = [v for v in cal.check_errors_mm.values() if v != float("inf")]
+            return (len(cal.markers), -(min(finite) if finite else 1e9))
+        if _score(cand) > _score(calibration):
+            calibration, used_calib_id = cand, fid
+    if calibration is None:
+        raise PipelineError(str(calib_error or "calibration failed")) from calib_error
     tilt_used = float(getattr(calibration, "tilt_deg", prof.tilt_deg))
+    cx_used = getattr(calibration, "cx", None)
+    cy_used = getattr(calibration, "cy", None)
+    quality_errors = calibration_quality_errors(calibration, prof)
     calib_version = f"calib_{run_id}"
     write_json(run_dir / "calibration.json", {
         "calibration_version": calib_version,
-        "frame_id": "calib",
+        "frame_id": used_calib_id,
         **calibration.as_dict(),
     })
 
@@ -124,8 +241,11 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
         meta = _frame_meta(run_dir, fid)
         img = _image(run_dir, meta)
         if prof.marker_kind == "fiducial":
-            from cv.printed import detect_printed_plots
-            dets = detect_printed_plots(img, fid, prof.mark_classes)
+            dets = _projected_plot_detections(img, meta, calibration, tilt_used,
+                                              prof, cx_used, cy_used, fid)
+            if not dets:
+                from cv.printed import detect_printed_plots
+                dets = detect_printed_plots(img, fid, prof.mark_classes)
         else:
             dets = detect_plots(img, fid)
         for d in dets:
@@ -138,7 +258,8 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
                 pts = []
                 for cu, cv in quad_px:
                     loc = pixel_to_local(float(cu), float(cv), meta["pose"],
-                                         calibration.f_px, tilt_deg=tilt_used)
+                                         calibration.f_px, tilt_deg=tilt_used,
+                                         cx=cx_used, cy=cy_used)
                     if loc is None:
                         pts = []
                         break
@@ -149,11 +270,25 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
                 d.y = sum(p[1] for p in pts) / len(pts)
             else:
                 loc = pixel_to_local(d.u, d.v, meta["pose"], calibration.f_px,
-                                     tilt_deg=tilt_used)
+                                     tilt_deg=tilt_used, cx=cx_used, cy=cy_used)
                 if loc is None:
                     continue
                 lx, ly = loc
                 d.x, d.y = apply_similarity(calibration.transform, lx, ly)
+            if prof.plot_classes and prof.plots:
+                nearest = min(prof.plots,
+                              key=lambda pl: (d.x - float(pl["x"])) ** 2
+                              + (d.y - float(pl["y"])) ** 2)
+                dist = ((d.x - float(nearest["x"])) ** 2
+                        + (d.y - float(nearest["y"])) ** 2) ** 0.5
+                if dist <= 0.28:
+                    pid = str(nearest["id"])
+                    known = prof.plot_classes.get(pid)
+                    if known:
+                        d.klass = known
+                        d.details = dict(d.details or {})
+                        d.details["plot_id"] = pid
+                        d.details["class_source"] = "field_map"
             all_detections.append(d)
             detection_rows.append({
                 "frame_id": fid, "class": d.klass,
@@ -207,6 +342,7 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
     write_json(mission_path, mission)
 
     errors = validate_mission(mission, field_w=prof.field_w, field_h=prof.field_h)
+    errors.extend(quality_errors)
     if not mission["targets"]:
         errors.append("no_targets_in_mission")
     if mission["targets"] and not planning.get("valid"):
@@ -268,11 +404,14 @@ def run_pipeline(run_dir: str | Path, progress: Callable[[str, float], None] | N
 def run_pipeline_safe(run_dir: str | Path, progress=None,
                       budget_s: float = EXEC_LIMIT_SECONDS,
                       profile: FieldProfile | str | None = None,
-                      anchor=None) -> dict:
+                      anchor=None, allow_failed: bool = False,
+                      mission_dir: str | Path | None = None) -> dict:
     """Thread-friendly wrapper returning JSON-ish data and an error string."""
     try:
         result = run_pipeline(run_dir, progress=progress, budget_s=budget_s,
-                              profile=profile, anchor=anchor)
+                              profile=profile, anchor=anchor,
+                              allow_failed=allow_failed,
+                              mission_dir=mission_dir)
         return {
             "ok": True,
             "result": result,

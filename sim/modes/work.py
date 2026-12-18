@@ -21,7 +21,9 @@ from sim.recon import ReconRun
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 RUNS_DIR = PROJECT_ROOT / "runs"
-MISSIONS_DIR = PROJECT_ROOT / "missions"
+# Simulator missions live in their own subfolder so running the training app
+# can never overwrite the real field's missions/latest_valid.json.
+MISSIONS_DIR = PROJECT_ROOT / "missions" / "sim"
 
 PHASE_LABEL = {
     "idle": "ожидание",
@@ -278,8 +280,10 @@ class WorkMode(Mode):
         def worker() -> None:
             payload = None
             try:
+                MISSIONS_DIR.mkdir(parents=True, exist_ok=True)
                 payload = run_pipeline_safe(self.run_dir, progress=progress,
-                                            budget_s=budget)
+                                            budget_s=budget,
+                                            mission_dir=MISSIONS_DIR)
             except Exception as exc:  # run_pipeline_safe should not raise
                 payload = {"ok": False, "result": None,
                            "error": f"{type(exc).__name__}: {exc}",

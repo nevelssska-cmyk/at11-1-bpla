@@ -4,17 +4,28 @@ The laptop is not the safety authority: if it dies or loses Wi-Fi, the
 on-board watchdog lands the aircraft after two seconds of silence.  This
 client makes that contract explicit by refusing to fly when no watchdog ever
 answers.
+
+The UDP sender runs as a small child process (``real/hb_sender.py``) so a
+brief blocking call in the main process cannot starve the heartbeat and
+trigger a false watchdog landing.  The child also watches a pulse file
+written by a dedicated parent thread: if the parent really hangs for more
+than ~2.5 s the heartbeats stop and the watchdog lands; if the parent dies
+the stdin pipe closes and the child exits at once.
 """
 from __future__ import annotations
 
-import select
-import socket
+import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 MAGIC = b"AT11-HB"
 ACK = b"AT11-ACK"
 DEFAULT_PORT = 9999
+SENDER = Path(__file__).resolve().with_name("hb_sender.py")
 
 
 class HeartbeatLink:
@@ -24,24 +35,68 @@ class HeartbeatLink:
         self.port = int(port)
         self.interval = float(interval)
         self.logger = logger
+        self._proc: subprocess.Popen | None = None
         self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._sock: socket.socket | None = None
+        self._pulse_thread: threading.Thread | None = None
+        stem = f"at11_hb_{os.getpid()}_{id(self):x}"
+        self._status = Path(tempfile.gettempdir()) / f"{stem}.status"
+        self._pulse = Path(tempfile.gettempdir()) / f"{stem}.pulse"
         self._last_ack: float | None = None
         self.acked = 0
         self.sent = 0
+        self.max_gap = 0.0
         self.last_error: str | None = None
 
+    def _refresh(self) -> bool:
+        try:
+            raw = self._status.read_text(encoding="ascii").strip().split()
+            epoch = float(raw[0])
+            self.sent = int(raw[1])
+            self.acked = int(raw[2])
+            if len(raw) >= 4:
+                self.max_gap = float(raw[3])
+            self._last_ack = epoch
+            return True
+        except (OSError, ValueError, IndexError):
+            return False
+
+    def _pulse_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._pulse.write_text(f"{time.time():.3f}\n", encoding="ascii")
+            except OSError:
+                pass
+            self._stop.wait(min(0.2, self.interval))
+
     def start(self, timeout: float = 5.0) -> bool:
-        if self._thread is not None:
+        if self._proc is not None:
             return self.alive()
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.bind(("", 0))
-        self._sock.setblocking(False)
-        self._thread = threading.Thread(target=self._loop, name="watchdog-heartbeat",
-                                        daemon=True)
-        self._thread.start()
-        deadline = time.monotonic() + timeout
+        self._stop.clear()
+        try:
+            for path in (self._status, self._pulse):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            try:
+                self._pulse.write_text(f"{time.time():.3f}\n", encoding="ascii")
+            except OSError:
+                pass
+            self._pulse_thread = threading.Thread(target=self._pulse_loop,
+                                                  name="heartbeat-pulse", daemon=True)
+            self._pulse_thread.start()
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self._proc = subprocess.Popen(
+                [sys.executable, "-I", "-u", str(SENDER), str(self.host),
+                 str(self.port), str(self.interval), str(self._status),
+                 str(self._pulse)],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=flags)
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            self._proc = None
+            return False
+        deadline = time.monotonic() + float(timeout)
         while time.monotonic() < deadline:
             if self.alive():
                 return True
@@ -49,50 +104,46 @@ class HeartbeatLink:
         return False
 
     def alive(self) -> bool:
-        if self._last_ack is None:
+        if self._proc is None or self._proc.poll() is not None:
             return False
-        return (time.monotonic() - self._last_ack) <= max(1.0, 5 * self.interval)
+        if not self._refresh():
+            return False
+        return (time.time() - (self._last_ack or 0.0)) <= max(1.0, 5 * self.interval)
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1.0)
-        if self._sock is not None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
             try:
-                self._sock.close()
+                if proc.stdin is not None:
+                    proc.stdin.close()
             except OSError:
                 pass
-        self._sock = None
-        self._thread = None
-
-    # ------------------------------------------------------------------ #
-    def _loop(self) -> None:
-        next_send = 0.0
-        while not self._stop.is_set():
-            now = time.monotonic()
-            if now >= next_send and self._sock is not None:
-                try:
-                    self._sock.sendto(MAGIC, (self.host, self.port))
-                    self.sent += 1
-                except OSError as exc:
-                    self.last_error = str(exc)
-                next_send = now + self.interval
             try:
-                ready, _, _ = select.select([self._sock], [], [], 0.02)
-            except (OSError, ValueError):
-                break
-            if ready:
+                proc.wait(timeout=1.0)
+            except Exception:
                 try:
-                    data, _ = self._sock.recvfrom(64)
-                except OSError:
-                    continue
-                if data.strip() == ACK:
-                    self._last_ack = time.monotonic()
-                    self.acked += 1
-                    self.last_error = None
-        return
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        timer = self._pulse_thread
+        self._pulse_thread = None
+        if timer is not None and timer.is_alive():
+            timer.join(timeout=0.5)
+        for path in (self._status, self._pulse):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
     def describe(self) -> dict:
+        self._refresh()
         return {"host": self.host, "port": self.port,
                 "sent": self.sent, "acked": self.acked,
+                "max_gap_s": round(float(self.max_gap), 2),
                 "alive": self.alive(), "error": self.last_error}

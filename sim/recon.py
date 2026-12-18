@@ -33,6 +33,9 @@ LANES_Y = (1.05, 2.20, 3.20)
 RECON_COLUMNS = int(os.environ.get("BPLA_RECON_COLUMNS", "9"))
 XS = tuple(0.9 + 0.6 * i for i in range(RECON_COLUMNS))
 CALIB_POINT = (0.8, 0.8)
+LEG_TIMEOUT_MIN_S = 45.0        # generous: waiting for a still hover must not abort the run
+LEG_TIMEOUT_FACTOR = 4.0
+LEG_TIMEOUT_MARGIN_S = 15.0
 
 
 def scan_path_f(profile: FieldProfile | str | None = None) -> list[tuple[float, float]]:
@@ -79,6 +82,9 @@ class ReconRun:
 
         self.run_id = self.run_dir.name
         self.path_l = [self.frame.to_local(x, y) for x, y in scan_path_f(self.profile)]
+        self.path_yaw = (list(self.profile.scan_yaws)
+                         if len(self.profile.scan_yaws) == len(self.path_l)
+                         else [None] * len(self.path_l))
         self.calib_l = self.frame.to_local(*self.profile.calib_point)
 
         self.phase = "to_calib"
@@ -90,6 +96,8 @@ class ReconRun:
         self.done = False
 
         self._settle = 0.0
+        self._leg_started = self.t
+        self._leg_timeout = LEG_TIMEOUT_MIN_S
         self._waiting_capture = False
         self._pending: dict | None = None
         self._pending_pose_f: dict | None = None
@@ -118,13 +126,28 @@ class ReconRun:
             "land": "посадка",
         }.get(self.phase, self.phase)
 
+    def _begin_leg(self, fx: float, fy: float) -> None:
+        self._leg_started = self.t
+        try:
+            dist = math.hypot(self.drone.x - fx, self.drone.y - fy)
+        except AttributeError:
+            dist = 0.0
+        speed = max(0.05, float(getattr(self.drone, "speed_limit", SPEED_LIMIT)
+                                or SPEED_LIMIT))
+        self._leg_timeout = max(LEG_TIMEOUT_MIN_S,
+                                LEG_TIMEOUT_FACTOR * dist / speed
+                                + LEG_TIMEOUT_MARGIN_S)
+
     def _goto_calib(self) -> None:
-        self.drone.goto(*self.frame.to_field(*self.calib_l), self.calib_alt)
+        fx, fy = self.frame.to_field(*self.calib_l)
+        self._begin_leg(fx, fy)
+        self.drone.goto(fx, fy, self.calib_alt, yaw=0.0)
 
     def _goto_waypoint(self) -> None:
         lx, ly = self.path_l[self.index]
         fx, fy = self.frame.to_field(lx, ly)
-        self.drone.goto(fx, fy, self.alt_nominal)
+        self._begin_leg(fx, fy)
+        self.drone.goto(fx, fy, self.alt_nominal, yaw=self.path_yaw[self.index])
 
     def _arm(self, frame_id: str) -> None:
         pose_f = {"x": self.drone.x, "y": self.drone.y,
@@ -134,6 +157,18 @@ class ReconRun:
         if not self.grabber.arm(pose_f, path):
             self._fail("камера занята")
             return
+        # The real grabber blocks until the image is on disk; the aircraft may
+        # still settle a couple of centimetres while it waits.  Store the pose
+        # measured after the capture, not the one from before the wait.
+        if getattr(self.grabber, "last_path", None) is not None:
+            try:
+                self.drone.update(0.0)
+                pose_f = {"x": self.drone.x, "y": self.drone.y,
+                          "alt": self.drone.alt, "yaw": self.drone.yaw}
+                pose_l = self.frame.pose_to_local(self.drone.x, self.drone.y,
+                                                  self.drone.yaw)
+            except Exception:
+                pass
         self._pending_pose_f = pose_f
         self._pending = {
             "frame_id": frame_id,
@@ -186,7 +221,9 @@ class ReconRun:
             self._goto_waypoint()
         else:
             self.phase = "to_home"
-            self.drone.goto(*self.frame.to_field(*self.home_l), self.alt_nominal)
+            hx, hy = self.frame.to_field(*self.home_l)
+            self._begin_leg(hx, hy)
+            self.drone.goto(hx, hy, self.alt_nominal, yaw=0.0)
 
     def _fail(self, message: str) -> None:
         self.set_calibration(False)
@@ -248,9 +285,13 @@ class ReconRun:
             return
 
         if self.phase in {"to_calib", "to_waypoint"}:
-            arrived = self.drone.arrived and self.drone.alt_reached
+            if self.t - self._leg_started > self._leg_timeout:
+                self._fail(
+                    f"таймаут перелёта к точке ({self.t - self._leg_started:.0f} с, "
+                    f"фаза {self.phase}, индекс {self.index})")
+                return
             self.drone.update(dt)
-            if arrived:
+            if self.drone.settled:
                 self._settle += dt
                 if self._settle >= 0.15:
                     self._settle = 0.0
@@ -264,8 +305,11 @@ class ReconRun:
             return
 
         if self.phase in {"to_home", "land"}:
+            if self.phase == "to_home" and self.t - self._leg_started > self._leg_timeout:
+                self._fail("таймаут возврата на точку старта")
+                return
             self.drone.update(dt)
-            if self.phase == "to_home" and self.drone.arrived and self.drone.alt_reached:
+            if self.phase == "to_home" and self.drone.settled:
                 self.phase = "land"
                 self.drone.goto(*self.frame.to_field(*self.home_l), 0.05, landing=True)
             elif self.phase == "land" and self.drone.arrived and self.drone.alt <= 0.06:
